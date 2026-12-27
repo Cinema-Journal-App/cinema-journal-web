@@ -1,3 +1,5 @@
+import { cinemaKey, cinemaSites } from './viewingMap'
+import { titleOrder } from './records'
 import type { MovieRecord } from '@/types/movie'
 import { approxCny, formatCategory, isUnknownCinema, viewingYear } from '@/types/movie'
 
@@ -5,7 +7,7 @@ export function overallStats(records: MovieRecord[]) {
   const total = records.length
   const films = new Set(records.map(r => r.title.trim()).filter(Boolean)).size
   const known = records.filter(r => !isUnknownCinema(r.cinema))
-  const cinemas = new Set(known.map(r => r.cinema)).size
+  const cinemas = new Set(known.map(r => cinemaKey(r.region, r.cinema))).size
   const regions = new Set(known.map(r => (r.region ?? '').trim()).filter(Boolean)).size
   return { total, films, cinemas, regions }
 }
@@ -38,6 +40,8 @@ const cnySpend = (r: MovieRecord) => {
   return cur === 'CNY' ? r.price ?? 0 : 0
 }
 
+const money = (v: number) => Math.round(v * 100) / 100
+
 export function byYear(records: MovieRecord[]) {
   const map = new Map<number, { count: number; spend: number }>()
   for (const r of records) {
@@ -49,7 +53,7 @@ export function byYear(records: MovieRecord[]) {
   }
   return [...map.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([year, v]) => ({ year: String(year), 场次: v.count, 花费: Math.round(v.spend) }))
+    .map(([year, v]) => ({ year: String(year), 场次: v.count, 花费: money(v.spend) }))
 }
 
 export function byFormat(records: MovieRecord[]) {
@@ -61,26 +65,25 @@ export function byFormat(records: MovieRecord[]) {
   const total = records.length
   return [...map.entries()]
     .map(([name, value]) => ({ name, value, share: total > 0 ? value / total : 0 }))
-    .sort((a, b) => (b.value !== a.value ? b.value - a.value : a.name.localeCompare(b.name, 'zh-CN')))
+    .sort((a, b) => b.value - a.value || (a.name < b.name ? -1 : 1))
 }
 
 export function topCinemas(records: MovieRecord[], n = 10) {
-  const map = new Map<string, number>()
-  for (const r of records) {
-    if (isUnknownCinema(r.cinema)) continue
-    map.set(r.cinema, (map.get(r.cinema) ?? 0) + 1)
-  }
-  return [...map.entries()]
-    .sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0].localeCompare(b[0], 'zh-CN')))
-    .slice(0, n)
-    .map(([name, value]) => ({ name: shortCinema(name), full: name, value }))
+  const sites = cinemaSites(records).sort((a, b) => b.records.length - a.records.length ||
+    titleOrder.compare(a.name, b.name) || titleOrder.compare(a.city, b.city))
+  const names = new Map<string, number>()
+  for (const site of sites) names.set(site.name, (names.get(site.name) ?? 0) + 1)
+  return sites.slice(0, n).map(({ key, name, city, records }) => ({
+    key, name: (names.get(name)! > 1 && city ? city + ' · ' : '') + shortCinema(name), full: name,
+    latestDate: records[0].date, value: records.length,
+  }))
 }
 
 function shortCinema(name: string) {
   const m = /^(.+?影城|.+?戲院|.+?戏院)/.exec(name)
-  let s = m ? m[1] : name
-  const inner = /（(.+?)）/.exec(name)
-  if (inner) s += `（${inner[1].replace(/IMAX|杜比巨幕|激光/g, '').slice(0, 6)}）`
+  let s = m ? m[1] : name.split(/[（(]/)[0]
+  const inner = /[（(](.+?)[）)]/.exec(name)?.[1].replace(/IMAX|杜比巨幕|激光/gi, '').slice(0, 6)
+  if (inner) s += '（' + inner + '）'
   return s.length > 16 ? s.slice(0, 15) + '…' : s
 }
 
@@ -94,7 +97,7 @@ export function byMonth(records: MovieRecord[]) {
       spends[parseInt(m[1], 10) - 1] += cnySpend(r)
     }
   }
-  return counts.map((v, i) => ({ month: `${i + 1}月`, 场次: v, 花费: Math.round(spends[i]) }))
+  return counts.map((v, i) => ({ month: `${i + 1}月`, 场次: v, 花费: money(spends[i]) }))
 }
 
 /**
@@ -121,10 +124,10 @@ export function yoyCompare(records: MovieRecord[], year: number) {
   const prev = prevAll.filter(inRange)
   const curR = cur.filter(inRange)
   const sumCny = (list: MovieRecord[]) => list.reduce((s, r) => s + cnySpend(r), 0)
-  const spend = Math.round(sumCny(curR))
-  const prevSpend = Math.round(sumCny(prev))
+  const spend = money(sumCny(curR))
+  const prevSpend = money(sumCny(prev))
   const countDelta = curR.length - prev.length
-  const spendDelta = spend - prevSpend
+  const spendDelta = money(spend - prevSpend)
   return {
     maxMonth,
     count: curR.length,
@@ -184,7 +187,7 @@ export function topRewatched(records: MovieRecord[], n = 8) {
     .sort((a, b) => {
       if (b[1].count !== a[1].count) return b[1].count - a[1].count
       if (b[1].latestDate !== a[1].latestDate) return b[1].latestDate.localeCompare(a[1].latestDate)
-      return a[0].localeCompare(b[0], 'zh-CN')
+      return titleOrder.compare(a[0], b[0])
     })
     .slice(0, n)
     .map(([name, v]) => ({ name, value: v.count }))

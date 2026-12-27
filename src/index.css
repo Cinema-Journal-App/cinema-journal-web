@@ -78,3 +78,109 @@
     padding-right: env(safe-area-inset-right);
   }
 }
+
+/* 让海报、详情背景和遮罩共用一次进出转场，避免叠加弹窗缩放。 */
+:root[data-poster-transition] :is(.movie-detail, [data-slot="dialog-overlay"]) {
+  animation-duration: 0s;
+}
+
+:root[data-poster-transition]:not(:has(.movie-detail)) [data-origin],
+:root[data-poster-transition] .movie-detail [data-poster] {
+  view-transition-name: journal-poster;
+}
+
+:root[data-poster-transition]::view-transition-group(journal-poster),
+:root[data-poster-transition]::view-transition-group(root) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(.2,.72,.18,1);
+}
+
+::view-transition-image-pair(journal-poster) {
+  overflow: clip;
+  border-radius: 5%;
+}
+
+@media (max-width: 639px) {
+  .movie-detail {
+    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+    transition: transform 180ms ease-out, border-radius 180ms ease-out;
+  }
+  .movie-detail[data-pulling] {
+    transform: translate(-50%, calc(-50% + var(--pull))) scale(var(--shrink));
+    border-radius: 24px;
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .movie-detail, .movie-detail[data-pulling] {
+    transition: none;
+    animation: none;
+    transform: translate(-50%, -50%);
+  }
+}
+
+.format-marks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 11px;
+  line-height: 1.2;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.dark { --mark-ink: white; }
+.format-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .4em;
+  padding-inline: .62em;
+  border-radius: 9999px;
+  min-height: 1.95em;
+  max-width: 100%;
+  color: color-mix(in srgb, var(--tint) 64%, var(--mark-ink, black));
+  background: color-mix(in srgb, var(--tint) 14%, transparent);
+}
+.format-logo {
+  height: 1.5em;
+  background-color: currentColor;
+  mask: center / contain no-repeat;
+}
+.format-outline .format-chip {
+  background: transparent;
+  color: white;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .4);
+}
+
+.featured-timer {
+  transform-origin: left;
+  animation: show-slide 7s linear infinite;
+}
+[data-featured]:has(:focus-visible) .featured-timer,
+body:has([role="dialog"], [role="alertdialog"], [role="listbox"]) .featured-timer {
+  animation-play-state: paused;
+}
+@keyframes show-slide {
+  from { transform: scaleX(0); }
+}
+
+.poster-format {
+  display: block;
+  width: max-content;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  @container (max-width: 90px) {
+    .poster-format { animation: read-format 6s ease-in-out infinite; }
+  }
+  @keyframes read-format {
+    0%, 24%, 100% { transform: translateX(0); }
+    50%, 74% { transform: translateX(min(0px, 100cqw - 100%)); }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .poster-format { width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}

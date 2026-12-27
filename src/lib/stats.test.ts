@@ -10,6 +10,14 @@ const rec = (over: Partial<MovieRecord>): MovieRecord => ({
 })
 
 describe('byMonth', () => {
+  it('月报、年度趋势和同期增量都保留角分', () => {
+    const list = [rec({ date: '2026.11.01', price: 365.1 }), rec({ date: '2026.11.?', price: 39.4 })]
+    expect(byMonth(list)[10]).toEqual({ month: '11月', 场次: 2, 花费: 404.5 })
+    expect(byYear(list)[0].花费).toBe(404.5)
+    list.push(rec({ date: '2025.11.21', price: 190.15 }), rec({ date: '2025.12.?', price: 5 }))
+    expect(yoyCompare(list, 2026)).toMatchObject({ maxMonth: 11, spend: 404.5, prevSpend: 190.15, spendDelta: 214.35 })
+  })
+
   it('按月计数，花费只计人民币', () => {
     const list = [
       rec({ date: '2026.03.05', price: 40 }),
@@ -119,6 +127,14 @@ describe('dayCounts（日历热力图）', () => {
 })
 
 describe('topRewatched / topCinemas', () => {
+  it('同场数按影院名称排名，括号里的分店名只显示一次', () => {
+    const list = [
+      rec({ cinema: 'CGV影城（颐堤港店）', date: '2026.05.09' }),
+      rec({ id: '2', cinema: '万达影城（CBD店）', date: '2026.03.10' }),
+      rec({ id: '3', cinema: '中国电影资料馆（艺术影院）' }),
+    ]
+    expect(topCinemas(list).map(r => r.name)).toEqual(['万达影城（CBD店）', '中国电影资料馆（艺术影院）', 'CGV影城（颐堤港店）'])
+  })
   it('只保留二刷以上的影片，按次数降序', () => {
     const list = [
       rec({ title: 'A' }), rec({ id: '2', title: 'A' }), rec({ id: '3', title: 'A' }),
@@ -150,6 +166,15 @@ it('观影地图按城市区分同名影院，场次按最近日期排列', () =
 })
 
 describe('首页精选', () => {
+  it('当天同批次顺序稳定；换一批只刷新回顾，不反转同日片序', () => {
+    const list = ['2026.12.23', '2026.12.23', '2026.12.22', '2026.12.22', '2026.12.21', '2026.12.20',
+      '2026.12.19', '2026.12.18', '2026.12.17', '2026.12.16', '2026.12.15', '2026.12.14']
+      .map((date, i) => rec({ date, id: String(i) }))
+    const draw = (seed: number) => featured(list, '2026.12.22', seed).map(s => s.record.id)
+    expect(draw(0)).toEqual(['2', '3', '0', '1', '10'])
+    expect([0, 1, 2, 3].map(n => draw(n)[4])).toEqual(['10', '10', '8', '11'])
+  })
+
   it('优先今日与最近的待看，往年同日的场次只出现一次', () => {
     const list = ['2027.01.01', '2026.12.31', '2026.12.30', '2025.12.30', '2024.12.?']
       .map(date => rec({ date, id: date, year: Number(date.slice(0, 4)) }))

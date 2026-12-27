@@ -1,4 +1,5 @@
 import path from "path"
+import { readFileSync, readdirSync } from 'node:fs'
 import react from "@vitejs/plugin-react"
 import { defineConfig, type Plugin } from "vite"
 import { inspectAttr } from 'kimi-plugin-inspect-react'
@@ -33,11 +34,36 @@ function davProxyDev(): Plugin {
   }
 }
 
+// 以本次构建的入口文件区分离线版本，分包随首页一起安装。
+function offlineApp(): Plugin {
+  return {
+    name: 'yingjian-offline',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_, bundle) {
+      const entry = Object.values(bundle).find(item => item.type === 'chunk' && item.isEntry)!
+      const files = [
+        './', 'favicon.svg', 'manifest.webmanifest', 'icons/192.png', 'icons/512.png',
+        'maps/earth.json', 'maps/cities.json',
+        ...readdirSync('public/logos').filter(name => /\.(svg|png)$/.test(name)).map(name => 'logos/' + name),
+        ...Object.keys(bundle).filter(name => name.startsWith('assets/')),
+      ]
+      const source = 'const build = ' + JSON.stringify({ entry: entry.fileName, files }) + '\n' + readFileSync('src/offline.js', 'utf8')
+      this.emitFile({ type: 'asset', fileName: 'sw.js', source })
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ command }) => ({
   base: './',
   // inspectAttr 给每个元素注入源码路径属性，仅开发调试用，不进生产包
-  plugins: [command === 'serve' && inspectAttr(), command === 'serve' && davProxyDev(), react()],
+  plugins: [command === 'serve' && inspectAttr(), command === 'serve' && davProxyDev(), react(), offlineApp()],
+  build: {
+    rollupOptions: {
+      output: { manualChunks: { react: ['react', 'react-dom/client', 'react-router'] } },
+    },
+  },
   server: {
     port: 3000,
   },

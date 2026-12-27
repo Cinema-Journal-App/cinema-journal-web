@@ -1,7 +1,7 @@
 import { Component, type ReactNode } from 'react'
 import { TriangleAlert, RefreshCw, Download } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { readStoredRecords } from '@/hooks/useMovies'
+import { LibraryReadError, readStoredRecords, readStoredText } from '@/hooks/useMovies'
 import { downloadFile, todayStamp } from '@/lib/download'
 import { localPlace } from '@/lib/platform'
 
@@ -39,9 +39,9 @@ export default class ErrorBoundary extends Component<Props, State> {
     const { error } = this.state
     if (!error) return this.props.children
 
-    const hasData = (() => {
-      try { return !!readStoredRecords()?.length } catch { return false }
-    })()
+    const failedLoad = error instanceof LibraryReadError
+    const raw = failedLoad ? readStoredText() : null
+    const hasData = !!readStoredRecords()?.length
 
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
@@ -49,11 +49,12 @@ export default class ErrorBoundary extends Component<Props, State> {
           <div className="mx-auto mb-4 w-fit rounded-full bg-amber-400/10 p-3">
             <TriangleAlert className="h-8 w-8 text-amber-500 dark:text-amber-400" />
           </div>
-          <h1 className="text-lg font-semibold">页面出错了</h1>
+          <h1 className="text-lg font-semibold">{failedLoad ? '未能打开片库' : '页面出错了'}</h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            应用遇到了意外错误。你的观影数据保存在{localPlace()}里，通常不会受影响。
+            {failedLoad ? error.message : `应用遇到了意外错误。你的观影数据保存在${localPlace()}里，通常不会受影响。`}
           </p>
-          {error.message && (
+          {failedLoad && <p className="mt-3 text-xs leading-relaxed text-muted-foreground">原档未改动，已暂停同步。{raw !== null && '原始存档可能包含影讯服务密钥，请妥善保管。'}</p>}
+          {!failedLoad && error.message && (
             <p className="mt-3 max-h-24 overflow-auto rounded-md bg-muted/60 px-3 py-2 text-left font-mono text-xs text-muted-foreground">
               {error.message}
             </p>
@@ -65,13 +66,17 @@ export default class ErrorBoundary extends Component<Props, State> {
             >
               <RefreshCw className="mr-1.5 h-4 w-4" />刷新页面
             </Button>
+            {raw !== null && <Button variant="outline" onClick={() =>
+              downloadFile(new Blob([raw], { type: 'application/json' }), `影见_原始存档_${todayStamp()}.json`)}>
+              <Download />导出原始存档
+            </Button>}
             {hasData && (
               <Button
                 variant="outline"
                 className="border-input bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
                 onClick={this.exportData}
               >
-                <Download className="mr-1.5 h-4 w-4" />先导出数据备份
+                <Download className="mr-1.5 h-4 w-4" />{failedLoad ? '导出可读取的记录' : '先导出数据备份'}
               </Button>
             )}
           </div>

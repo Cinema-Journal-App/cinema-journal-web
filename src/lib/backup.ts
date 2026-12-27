@@ -5,11 +5,12 @@ import { TMDB_KEY_STORAGE } from './tmdb'
 import { CUSTOM_BASE_STORAGE, getProvider, normalizeBaseUrl, PROVIDERS, PROVIDER_STORAGE } from './vision'
 import { setThemePref, THEME_STORAGE } from '@/hooks/useTheme'
 import { downloadFile, todayStamp } from './download'
+import { csvRecords } from './csv'
 
 const EXTRA_SETTINGS = 'movie-db-yingjian-preferences'
-type Aliases = Record<'titles' | 'cinemas' | 'halls', Record<string, string>>
-interface NativePreferences {
-  homeLayout?: string
+export type Aliases = Record<'titles' | 'cinemas' | 'halls', Record<string, string>>
+export interface NativePreferences {
+  homeLayout?: 'wall' | 'tickets'
   ignoredCinemaMerges?: string[]
   ignoredTitleFixes?: string[]
   ignoredMatchReviews?: string[]
@@ -32,6 +33,12 @@ export interface Backup extends SyncPayload {
   full: boolean
 }
 
+export function parseImport(text: string, name: string): Backup {
+  const body = text.trimStart()
+  const csv = /\.csv$/i.test(name) || (!/\.json$/i.test(name) && !body.startsWith('{') && !body.startsWith('['))
+  return parseBackup(csv ? csvRecords(body) : JSON.parse(body))
+}
+
 export function parseBackup(raw: unknown): Backup {
   const rows = Array.isArray(raw) ? raw : snapshotRecords(raw)
   const data = parseSyncPayload(raw)
@@ -42,8 +49,13 @@ export function parseBackup(raw: unknown): Backup {
   return { ...data, settings: full ? obj.settings : undefined, dropped: rows.length - data.records.length, full }
 }
 
-function nativePreferences(): NativePreferences {
-  return JSON.parse(localStorage.getItem(EXTRA_SETTINGS) ?? '{}')
+export function nativePreferences(): NativePreferences {
+  try { return JSON.parse(localStorage.getItem(EXTRA_SETTINGS) ?? '{}') ?? {} }
+  catch { return {} }
+}
+
+export function savePreferences(patch: NativePreferences) {
+  localStorage.setItem(EXTRA_SETTINGS, JSON.stringify({ ...nativePreferences(), ...patch }))
 }
 
 export function backupKeyNames(settings?: Preferences): string[] {
@@ -62,6 +74,7 @@ export function fullBackup(payload: SyncPayload) {
   const tmdbKey = (localStorage.getItem(TMDB_KEY_STORAGE) ?? '').trim()
   const omdbKey = (localStorage.getItem(OMDB_KEY_STORAGE) ?? '').trim()
   const settings: Preferences = {
+    homeLayout: 'wall',
     ...nativePreferences(),
     appearance: localStorage.getItem(THEME_STORAGE) ?? 'system',
     visionMode: getOcrMode() === 'ai' ? 'cloud' : 'local',

@@ -3,14 +3,16 @@ import { toast } from 'sonner'
 import baseData from '@/data/movies.json'
 import type { MovieRecord, MovieDraft } from '@/types/movie'
 import { learnRegionMap } from '@/types/movie'
-import { SCHEMA_VERSION, setCinemaCorrection, withApiKeys, deriveYear, mergeInto, mergeSnapshots, mergeSyncedApiKeys, newId, parseStored, replaceWith, sanitizeRecords, snapshotKey, stampChanges, syncPayloadKey } from '@/lib/records'
+import { SCHEMA_VERSION, SchemaTooNewError, setCinemaCorrection, withApiKeys, deriveYear, mergeInto, mergeSnapshots, mergeSyncedApiKeys, newId, parseSnapshot, parseStored, replaceWith, sanitizeRecords, snapshotKey, stampChanges, syncPayloadKey } from '@/lib/records'
 import type { CinemaCorrection, Snapshot, SyncPayload, SyncedApiKeys } from '@/lib/records'
 import { OMDB_KEY_STORAGE } from '@/lib/ratings'
-import { TMDB_KEY_STORAGE, getPosterEntries, mergePosterEntries, replacePosterEntries, subscribePosters } from '@/lib/tmdb'
+import { TMDB_KEY_STORAGE, getPosterCache, getPosterEntries, setPosterMatches, mergePosterEntries, replacePosterEntries, subscribePosters } from '@/lib/tmdb'
 import { LAST_SYNC_KEY, checkSyncConfig, loadSyncConfig, syncNow as davSyncNow } from '@/lib/webdav'
 import { apiKeyChanges, readApiKeySettings, type ApiKeyChanges } from '@/lib/settings'
 import { applyPreferences, downloadBackup, type Backup } from '@/lib/backup'
 import { downloadFile, todayStamp } from '@/lib/download'
+import { applyChange, relocatedPoster, type Change } from '@/lib/organize'
+import { recordsCsv } from '@/lib/csv'
 
 /**
  * 本地数据：v2 快照 `{ schema, records, tombstones }`。
@@ -19,8 +21,8 @@ import { downloadFile, todayStamp } from '@/lib/download'
  */
 export const STORAGE_KEY = 'movie-db-v2'
 export const LEGACY_STORAGE_KEY = 'movie-db-v1'
-/** 演示期间只保存 Key 槽位，不把演示记录写进用户数据库。 */
-const DEMO_KEYS_STORAGE = 'movie-db-demo-api-keys'
+/** 演示期间只保存 Key 槽位。保留了 v1 的浏览器用空快照表示已恢复演示，避免再次迁移。 */
+const DEMO_STORAGE = 'movie-db-demo-api-keys'
 /** 最后一次导出备份的时间戳（毫秒），用于备份提醒 */
 export const LAST_EXPORT_KEY = 'movie-db-last-export'
 
@@ -41,33 +43,41 @@ export function userSnapshot(snap: Snapshot): Snapshot {
   return { ...snap, records, tombstones }
 }
 
+export class LibraryReadError extends Error {}
+
 export function loadSnapshot(): Snapshot {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw !== null) {
-      // v2 损坏或版本过新时不回退 v1，也不覆盖：用演示数据顶着，原始内容留在存储里等人工处理
-      const stored = parseStored(raw) ?? BASE_SNAPSHOT
-      return stored.apiKeys && !loadSyncConfig()?.syncApiKeys ? withApiKeys(stored) : stored
-    }
-    const legacy = parseStored(localStorage.getItem(LEGACY_STORAGE_KEY))
-    if (!legacy) {
-      const keys = loadSyncConfig()?.syncApiKeys && parseStored(localStorage.getItem(DEMO_KEYS_STORAGE))?.apiKeys
+    const current = localStorage.getItem(STORAGE_KEY)
+    const demo = current === null ? localStorage.getItem(DEMO_STORAGE) : null
+    const raw = current ?? (demo === null ? localStorage.getItem(LEGACY_STORAGE_KEY) : null)
+    if (raw === null) {
+      const keys = loadSyncConfig()?.syncApiKeys && parseStored(demo)?.apiKeys
       return keys ? withApiKeys(BASE_SNAPSHOT, keys) : BASE_SNAPSHOT
     }
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(legacy)) } catch { /* 写入失败下次再迁移 */ }
-    return legacy
-  } catch {
-    return BASE_SNAPSHOT
+    const data = JSON.parse(raw)
+    const stored = parseSnapshot(data)
+    if (stored.records.length !== (Array.isArray(data) ? data : data.records).length) {
+      throw new LibraryReadError('部分记录缺少片名。请先导出原始存档，修复后再打开。')
+    }
+    if (current === null) {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(stored)) } catch { /* 下次再迁移 */ }
+    }
+    return stored.apiKeys && !loadSyncConfig()?.syncApiKeys ? withApiKeys(stored) : stored
+  } catch (error) {
+    if (error instanceof LibraryReadError) throw error
+    if (error instanceof SchemaTooNewError) throw new LibraryReadError('片库来自更新版本的影见。请更新应用后重新打开。')
+    if (error instanceof DOMException) throw new LibraryReadError('无法访问本机存储。请允许此网站保存数据后重试。')
+    throw new LibraryReadError('无法解析本机片库。请先导出原始存档，修复后再打开。')
   }
 }
 
-/** 从存储里读出可读的记录数组（给错误边界的紧急导出用，不依赖 React 状态） */
+export function readStoredText() {
+  try { return localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(DEMO_STORAGE) ?? localStorage.getItem(LEGACY_STORAGE_KEY) }
+  catch { return null }
+}
+
 export function readStoredRecords(): MovieRecord[] | null {
-  try {
-    return (parseStored(localStorage.getItem(STORAGE_KEY)) ?? parseStored(localStorage.getItem(LEGACY_STORAGE_KEY)))?.records ?? null
-  } catch {
-    return null
-  }
+  return parseStored(readStoredText())?.records ?? null
 }
 
 /** 换账号或重新启用时丢弃旧槽位，只用本机非空的值做种子。空字符串仅表示用户主动清除。 */
@@ -92,26 +102,55 @@ export function updateApiKeySnapshot(snapshot: Snapshot, changes: ApiKeyChanges 
 }
 
 export function useMovies() {
-  const [db, setDb] = useState<Snapshot>(loadSnapshot)
-  const records = db.records
-  const [demoLocations, setDemoLocations] = useState(EMPTY_SNAPSHOT)
-  // Key 变更不影响演示记录数组的引用。
-  const isCustomized = records !== base
-  const warnedRef = useRef(false)
+  const [db, publishDb] = useState<Snapshot>(loadSnapshot)
+  const dbRef = useRef(db)
+  // 演示片库可试用纠错、位置校正等功能，编辑不写入个人快照。
+  const [demo, setDemo] = useState(BASE_SNAPSHOT)
+  const isCustomized = db.records !== base
+  const active = isCustomized ? db : demo
+  const records = active.records
+
+  // 写入成功后再发布新快照。同步、撤销和票根留档都只看到已保存的场次。
+  const setDb = useCallback((update: Snapshot | ((prev: Snapshot) => Snapshot)) => {
+    const prev = dbRef.current
+    const next = typeof update === 'function' ? update(prev) : update
+    if (next === prev) return true
+    try {
+      if (next.records === base) {
+        if (next.apiKeys || localStorage.getItem(LEGACY_STORAGE_KEY) !== null) {
+          localStorage.setItem(DEMO_STORAGE, JSON.stringify(userSnapshot(next)))
+        } else localStorage.removeItem(DEMO_STORAGE)
+        if (prev.records !== base) localStorage.removeItem(STORAGE_KEY)
+      } else {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+        localStorage.removeItem(DEMO_STORAGE)
+      }
+    } catch {
+      toast.error('未能保存片库，请检查浏览器存储空间和网站权限后重试')
+      return false
+    }
+    dbRef.current = next
+    publishDb(next)
+    return true
+  }, [])
+
+  const setActive = useCallback((update: (prev: Snapshot) => Snapshot) => {
+    if (dbRef.current.records !== base) return setDb(update)
+    setDemo(update)
+    return true
+  }, [setDb])
 
   /** 所有修改都走这里：操作只产出新记录列表，修改时间与删除标记由 stampChanges 统一维护 */
   const setRecords = useCallback((update: (prev: MovieRecord[]) => MovieRecord[]) => {
-    setDb(prev => {
+    return setActive(prev => {
       const next = update(prev.records)
       return next === prev.records ? prev : stampChanges(prev, next, Date.now())
     })
-  }, [])
+  }, [setActive])
 
   // ---- WebDAV 同步 ----
   // 脏状态判断靠 snapshotKey 内容指纹：同步应用的合并结果指纹与上传内容一致，
   // 不会因对象身份变化而反复触发同步；同步期间的并发编辑因指纹不同会再触发一轮
-  const dbRef = useRef(db)
-  dbRef.current = db
   const syncInFlight = useRef(false)
   const lastSyncedKey = useRef<string | null>(null)
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -169,7 +208,7 @@ export function useMovies() {
       const remote = includeKeys ? merged : withApiKeys(merged)
       let pulled = snapshotKey(remote) !== snapshotKey(input)
       if (pulled) {
-        setDb(prev => {
+        const saved = setDb(prev => {
           const local = userSnapshot(prev)
           const next = mergeSnapshots(remote, includeKeys ? local : withApiKeys(local))
           if (prev.records === base && !next.records.length && !next.tombstones.length && !next.cinemaCorrections) {
@@ -177,6 +216,7 @@ export function useMovies() {
           }
           return next
         })
+        if (!saved) throw new Error('未能将同步结果保存到本机')
       }
       if (includeKeys && applySyncedApiKeys(mergeSyncedApiKeys(remote.apiKeys, dbRef.current.apiKeys))) {
         pulled = true
@@ -184,7 +224,7 @@ export function useMovies() {
       // 海报：合并结果优先（含平局时的远端基准），再叠上同步期间本地新增的匹配
       const posters = mergePosterEntries(merged.posters, getPosterEntries())
       if (JSON.stringify(posters) !== JSON.stringify(getPosterEntries())) {
-        replacePosterEntries(posters)
+        if (!replacePosterEntries(posters)) throw new Error('未能将海报匹配保存到本机')
         pulled = true
       }
       // 基线只包含本轮服务端已有的内容，上传期间新换的海报留给下一轮。
@@ -202,7 +242,7 @@ export function useMovies() {
       syncInFlight.current = false
       setSyncing(false)
     }
-  }, [applySyncedApiKeys, syncInputOf])
+  }, [applySyncedApiKeys, syncInputOf, setDb])
 
   /** 编辑后防抖触发自动同步（仅当配置里开了 autoSync）；已干净或配置未开时不动作 */
   const scheduleAutoSync = useCallback((delay = 5000) => {
@@ -226,10 +266,7 @@ export function useMovies() {
   const recordApiKeyChanges = useCallback((changes: ApiKeyChanges) => {
     const current = dbRef.current
     const next = updateApiKeySnapshot(current, changes)
-    if (next !== current) {
-      dbRef.current = next
-      setDb(next)
-    }
+    if (!setDb(next)) throw new Error('未能保存影讯服务同步设置')
     if (changes.accountChanged) {
       localStorage.removeItem(LAST_SYNC_KEY)
       setLastSync(0)
@@ -237,7 +274,7 @@ export function useMovies() {
     }
     if (changes.accountChanged || changes.syncApiKeysEnabled !== undefined) lastSyncedKey.current = null
     if (changes.accountChanged || changes.syncApiKeysEnabled !== undefined || changes.autoSyncEnabled) scheduleAutoSync()
-  }, [scheduleAutoSync])
+  }, [scheduleAutoSync, setDb])
 
   // 数据或海报变化（含首次加载）后调度自动同步；指纹干净（同步应用的成果）时不调度
   useEffect(() => {
@@ -245,57 +282,41 @@ export function useMovies() {
     scheduleAutoSync()
   }, [db, posterEntries, scheduleAutoSync, syncInputOf])
 
-  useEffect(() => {
-    try {
-      if (db.records === base && db.apiKeys) {
-        localStorage.setItem(DEMO_KEYS_STORAGE, JSON.stringify(userSnapshot(db)))
-      } else {
-        if (db.records !== base) localStorage.setItem(STORAGE_KEY, JSON.stringify(db))
-        localStorage.removeItem(DEMO_KEYS_STORAGE)
-      }
-      warnedRef.current = false
-    } catch {
-      // 存储空间满 / 隐私模式禁用：内存中的数据仍可用，提醒用户尽快导出
-      if (!warnedRef.current) {
-        warnedRef.current = true
-        toast.error('本地存储写入失败，本次修改重启后会丢失，请立即导出 JSON 备份', { duration: 10000 })
-      }
-    }
-  }, [db])
-
   /** 影院 → 地区，从现有数据学习，用于预填 */
-  const regionMap = useMemo(() => learnRegionMap(records), [records])
+  const regionMap = useMemo(() => learnRegionMap(isCustomized ? records : []), [records, isCustomized])
   const suggestRegion = useCallback(
     (cinema: string) => regionMap.get(cinema.trim()) ?? '',
     [regionMap]
   )
 
-  const addRecord = useCallback((draft: MovieDraft) => {
-    setRecords(prev => {
-      const id = newId()
-      const region = draft.region?.trim() || learnRegionMap(prev).get(draft.cinema.trim()) || ''
-      return [...prev, { ...draft, region, id, year: deriveYear(draft.date), updatedAt: 0 }]
+  const addRecord = useCallback((draft: MovieDraft, id = newId()) => {
+    return setDb(prev => {
+      const own = userSnapshot(prev)
+      const region = draft.region?.trim() || learnRegionMap(own.records).get(draft.cinema.trim()) || ''
+      const next = { ...draft, region, id, year: deriveYear(draft.date), updatedAt: 0 }
+      return stampChanges(own, [...own.records, next], Date.now())
     })
-  }, [setRecords])
+  }, [setDb])
 
   const updateRecord = useCallback((id: string, draft: MovieDraft) => {
-    setRecords(prev =>
+    return setRecords(prev =>
       prev.map(r => {
         if (r.id !== id) return r
         const region =
           draft.region?.trim() || learnRegionMap(prev.filter(x => x.id !== id)).get(draft.cinema.trim()) || ''
-        return { ...draft, region, id, year: deriveYear(draft.date), updatedAt: r.updatedAt }
+        const year = draft.date === r.date ? r.year : deriveYear(draft.date)
+        return { ...draft, region, id, year, updatedAt: r.updatedAt }
       })
     )
   }, [setRecords])
 
   const deleteRecord = useCallback((id: string) => {
-    setRecords(prev => prev.filter(r => r.id !== id))
+    return setRecords(prev => prev.filter(r => r.id !== id))
   }, [setRecords])
 
   /** 把误删的记录按原 id 放回去（配合删除后的「撤销」） */
   const restoreRecords = useCallback((list: MovieRecord[]) => {
-    setRecords(prev => {
+    return setRecords(prev => {
       const existing = new Set(prev.map(r => r.id))
       const back = list.filter(r => !existing.has(r.id))
       return back.length ? [...prev, ...back] : prev
@@ -304,14 +325,20 @@ export function useMovies() {
 
   const deleteMany = useCallback((ids: string[]) => {
     const set = new Set(ids)
-    setRecords(prev => prev.filter(r => !set.has(r.id)))
+    return setRecords(prev => prev.filter(r => !set.has(r.id)))
   }, [setRecords])
 
-  /** 批量修改地区 */
-  const setRegionFor = useCallback((ids: string[], region: string) => {
-    const set = new Set(ids)
-    setRecords(prev => prev.map(r => (set.has(r.id) ? { ...r, region } : r)))
-  }, [setRecords])
+  const changeRecords = useCallback((change: Change) => {
+    if (!setActive(prev => applyChange(prev, change, Date.now()))) return false
+    if ('title' in change.patch && isCustomized) {
+      const ids = new Set(change.ids)
+      const copy = relocatedPoster(records.filter(r => ids.has(r.id)), change.patch.title, getPosterCache())
+      if (copy && !setPosterMatches(copy, true)) toast.warning('已完成改名，海报匹配未能保存')
+    }
+    return true
+  }, [records, setActive, isCustomized])
+
+  const setRegionFor = (ids: string[], region: string) => changeRecords({ ids, patch: { region } })
 
   const importBackup = (data: Backup, replace: boolean) => {
     const prev = userSnapshot(db)
@@ -321,17 +348,22 @@ export function useMovies() {
     // 手动导入不删除本机保留的场次。其他删除标记仍可阻止旧设备将记录带回。
     const live = new Set(next.records.map(r => r.id))
     const tombstones = data.full ? data.tombstones.filter(t => !live.has(t.id)) : []
-    let mergedDb = mergeSnapshots(next, { schema: data.schema, records: [], tombstones, cinemaCorrections: data.cinemaCorrections })
-    if (Object.keys(data.posters).length) replacePosterEntries(mergePosterEntries(getPosterEntries(), data.posters))
+    const mergedDb = mergeSnapshots(next, { schema: data.schema, records: [], tombstones, cinemaCorrections: data.cinemaCorrections })
+    if (!setDb(mergedDb)) return
+    if (Object.keys(data.posters).length && !replacePosterEntries(mergePosterEntries(getPosterEntries(), data.posters))) {
+      toast.warning('片库已导入，海报匹配未能保存')
+    }
     if (data.settings) {
       const before = readApiKeySettings()
-      if (applyPreferences(data.settings).keepGateway) {
-        toast.info('本机已配置自定义 Key，保留原网关地址。可在设置中切换。')
+      try {
+        if (applyPreferences(data.settings).keepGateway) {
+          toast.info('本机已配置自定义 Key，保留原网关地址。可在设置中切换。')
+        }
+        recordApiKeyChanges(apiKeyChanges(before))
+      } catch {
+        toast.warning('片库已导入，部分偏好设置未能保存')
       }
-      mergedDb = updateApiKeySnapshot(mergedDb, apiKeyChanges(before))
     }
-    dbRef.current = mergedDb
-    setDb(mergedDb)
     return result
   }
 
@@ -343,24 +375,30 @@ export function useMovies() {
   const clearDemoRecords = () => setDb(userSnapshot)
 
   const resetToBase = useCallback(() => {
-    try { localStorage.removeItem(STORAGE_KEY) } catch { /* ignore */ }
-    setDemoLocations(EMPTY_SNAPSHOT)
-    setDb(prev => prev.apiKeys ? withApiKeys(BASE_SNAPSHOT, prev.apiKeys) : BASE_SNAPSHOT)
-  }, [])
+    if (!setDb(prev => prev.apiKeys ? withApiKeys(BASE_SNAPSHOT, prev.apiKeys) : BASE_SNAPSHOT)) return false
+    setDemo(BASE_SNAPSHOT)
+    return true
+  }, [setDb])
 
-  /** 整体回滚到某个快照（用于撤销替换导入 / 恢复演示数据）；快照是内置数据时按重置处理，不写存储 */
-  const restoreAll = useCallback((snapshot: MovieRecord[]) => {
-    if (snapshot === base) resetToBase()
-    else setRecords(() => snapshot)
-  }, [resetToBase, setRecords])
+  /** 撤销替换时恢复该操作之前的片库，保留之后修改的服务设置。 */
+  const restoreAll = () => {
+    if (!isCustomized) {
+      if (!resetToBase()) return false
+      setDemo(demo)
+      return true
+    } else {
+      return setDb(prev => prev.records === base
+        ? withApiKeys(db, prev.apiKeys)
+        : stampChanges({ ...prev, cinemaCorrections: db.cinemaCorrections }, records, Date.now()))
+    }
+  }
 
   const correctCinema = useCallback((key: string, location?: CinemaCorrection['location']) => {
     const now = Date.now()
-    const update = isCustomized ? setDb : setDemoLocations
-    update(prev => setCinemaCorrection(prev, key, location, now))
-  }, [isCustomized])
+    return setActive(prev => setCinemaCorrection(prev, key, location, now))
+  }, [setActive])
 
-  return { corrections: (isCustomized ? db : demoLocations).cinemaCorrections, correctCinema, records, addRecord, updateRecord, deleteRecord, restoreRecords, restoreAll, deleteMany, setRegionFor, clearDemoRecords, importBackup, exportBackup, resetToBase, isCustomized, suggestRegion, baseCount: base.length, sync, syncing, lastSync, syncError, recordApiKeyChanges }
+  return { corrections: active.cinemaCorrections, correctCinema, changeRecords, records, addRecord, updateRecord, deleteRecord, restoreRecords, restoreAll, deleteMany, setRegionFor, clearDemoRecords, importBackup, exportBackup, resetToBase, isCustomized, suggestRegion, baseCount: base.length, sync, syncing, lastSync, syncError, recordApiKeyChanges }
 }
 
 export function exportJson(records: MovieRecord[]) {
@@ -371,15 +409,7 @@ export function exportJson(records: MovieRecord[]) {
 
 export function exportCsv(records: MovieRecord[]) {
   markExported()
-  const header = '影片,日期,地区,格式,影院,影厅,座位,票价,币种,备注,特效厅标注'
-  const esc = (v: string | number | null | undefined) => {
-    const s = v === null || v === undefined ? '' : String(v)
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-  }
-  const lines = records.map(r =>
-    [r.title, r.date, r.region, r.format, r.cinema, r.hall, r.seat, r.price, r.currency ?? 'CNY', r.note, r.special].map(esc).join(',')
-  )
-  const blob = new Blob(['﻿' + header + '\n' + lines.join('\n')], { type: 'text/csv' })
+  const blob = new Blob([recordsCsv(records)], { type: 'text/csv;charset=utf-8' })
   downloadFile(blob, `观影数据库_${todayStamp()}.csv`)
 }
 

@@ -19,6 +19,24 @@ beforeEach(() => {
 })
 
 describe('票根识别设置', () => {
+  it('无效的放映日期留给本机补读，云端默认 2D 要核对', async () => {
+    storage.set('movie-db-apikey', 'test')
+    const data = { title: '晚风吹过', date: '2026.02.30', format: '2D' }
+    request.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: JSON.stringify(data) } }] }))
+    expect(await extractFromImage('data:image/jpeg;base64,')).toMatchObject({ date: '', format: '2D', uncertain: ['format'] })
+  })
+
+  it('云端识票接受全角票价、城市后缀、待核对字段，零元与未填区分', async () => {
+    storage.set('movie-db-apikey', 'test')
+    for (const [price, amount] of [['９８．５元', 98.5], ['HK$48，5', 48.5], ['₩22,000', 22000], ['¥45', 45], [0, 0], [false, null], ['通兑票', null]]) {
+      const data = { price, date: '2026年8月1日', city: '深圳市', uncertain: ['CITY', 'price', 'other'] }
+      request.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: JSON.stringify(data) } }] }))
+      expect(await extractFromImage('data:image/jpeg;base64,')).toMatchObject({
+        price: amount, date: '2026.08.01', region: '深圳', uncertain: ['region', 'price'],
+      })
+    }
+  })
+
   it('新用户默认本地，已有 Kimi Key 和自选模型继续生效，显式本地模式优先', () => {
     expect(getOcrMode()).toBe('local')
     storage.set('movie-db-apikey', 'legacy')

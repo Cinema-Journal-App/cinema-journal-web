@@ -4,7 +4,7 @@
  */
 import { mergePosterEntries, posterEntriesKey, sanitizePosterEntries, type PosterEntries } from '@/lib/tmdb'
 import type { MovieRecord } from '@/types/movie'
-import { CURRENCIES, approxCny, dedupBase, learnRegionMap, normSeat, normalizeDate } from '@/types/movie'
+import { CURRENCIES, approxCny, dedupBase, learnRegionMap, normSeat, normalizeDate, parsePrice } from '@/types/movie'
 
 export function deriveYear(date: string): number {
   const m = /^(\d{4})/.exec(date.trim())
@@ -74,7 +74,7 @@ export function sanitizeRecord(raw: unknown): MovieRecord | null {
     cinema: str(r.cinema),
     hall: str(r.hall),
     seat: str(r.seat),
-    price: num(r.price),
+    price: typeof r.price === 'string' ? parsePrice(r.price) : num(r.price),
     currency: (CURRENCIES as readonly string[]).includes(currency) ? currency : 'CNY',
     note: strOrNull(r.note),
     special: strOrNull(r.special),
@@ -407,6 +407,7 @@ export function replaceWith(list: MovieRecord[]): MovieRecord[] {
 }
 
 export type SortKey = 'date' | 'price' | 'title'
+export const titleOrder = new Intl.Collator('zh-CN', { numeric: true })
 
 /**
  * 记录排序（返回新数组）。票价按近似人民币比较，跨币种也有意义；
@@ -414,13 +415,18 @@ export type SortKey = 'date' | 'price' | 'title'
  */
 export function sortRecords(list: MovieRecord[], key: SortKey, desc: boolean): MovieRecord[] {
   return [...list].sort((a, b) => {
+    const sameDay = a.title === b.title ? 0 : a.title < b.title ? -1 : 1
     if (key === 'price') {
       const pa = approxCny(a.price, a.currency)
       const pb = approxCny(b.price, b.currency)
-      if (pa === null || pb === null) return pa === pb ? 0 : pa === null ? 1 : -1
-      return desc ? pb - pa : pa - pb
+      if (pa !== pb) {
+        if (pa === null || pb === null) return pa === null ? 1 : -1
+        return desc ? pb - pa : pa - pb
+      }
+      return b.date.localeCompare(a.date) || sameDay
     }
-    const c = key === 'date' ? a.date.localeCompare(b.date) : a.title.localeCompare(b.title, 'zh')
-    return desc ? -c : c
+    const c = key === 'date' ? a.date.localeCompare(b.date) : titleOrder.compare(a.title, b.title)
+    if (c) return desc ? -c : c
+    return key === 'date' ? sameDay : b.date.localeCompare(a.date)
   })
 }

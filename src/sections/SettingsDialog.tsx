@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect } from 'react'
+import { useRef, useState, useEffect, useSyncExternalStore } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -9,7 +9,7 @@ import KeyCheck from './KeyCheck'
 import { OMDB_KEY_STORAGE } from '@/lib/ratings'
 import { PROVIDERS, PROVIDER_STORAGE, CUSTOM_BASE_STORAGE, normalizeBaseUrl, getProvider } from '@/lib/vision'
 import { getOcrMode, OCR_MODE_STORAGE, type OcrMode } from '@/lib/ocr'
-import { TMDB_KEY_STORAGE } from '@/lib/tmdb'
+import { ensurePosters, findPoster, getPosterCache, remainingPosters, subscribeMatching, subscribePosters, TMDB_KEY_STORAGE } from '@/lib/tmdb'
 import { apiKeyChanges, exportSettings, importSettings, readApiKeySettings, type ApiKeyChanges } from '@/lib/settings'
 import { useTheme, type ThemePref } from '@/hooks/useTheme'
 import { SYNC_CONFIG_STORAGE, saveSyncConfig } from '@/lib/webdav'
@@ -17,8 +17,10 @@ import SyncSettings, { type SyncConfigDraft } from '@/sections/SyncSettings'
 import { Download, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { isNativeShell, localPlace } from '@/lib/platform'
+import { mediaRequest } from '@/lib/mediaStore'
 
 interface Props {
+  films: ReadonlyMap<string, { firstYear: number }>
   open: boolean
   onOpenChange: (v: boolean) => void
   /** useMovies 的同步入口（手动 / 自动共用） */
@@ -32,7 +34,39 @@ interface Props {
 
 const EMPTY_SYNC_DRAFT: SyncConfigDraft = { url: '', username: '', password: '', passphrase: '', autoSync: false, syncApiKeys: false }
 
-export default function SettingsDialog({ open, onOpenChange, sync, syncing, focusSync, onApiKeysSaved }: Props) {
+function PosterStatus({ films, canMatch }: Pick<Props, 'films'> & { canMatch: boolean }) {
+  const cache = useSyncExternalStore(subscribePosters, getPosterCache)
+  const pending = useSyncExternalStore(subscribeMatching, remainingPosters)
+  const missing: { title: string; year: number }[] = []
+  let found = 0
+  for (const [title, { firstYear }] of films) {
+    const match = findPoster(cache, title, firstYear)
+    if (match?.poster) found++
+    if (match === undefined) missing.push({ title, year: firstYear })
+  }
+  return <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+    <span role="status">{pending ? `正在匹配海报，还剩 ${pending} 部` : `已有海报 ${found} / ${films.size} 部`}</span>
+    {canMatch && !pending && !!missing.length && <Button size="sm" variant="outline" className="text-xs"
+      onClick={() => ensurePosters(missing)}>匹配剩余 {missing.length} 部</Button>}
+  </div>
+}
+
+function PhotoUsage() {
+  const [usage, setUsage] = useState('读取中…')
+  useEffect(() => {
+    mediaRequest('photos', 'readonly', store => store.getAll()).then((photos: Blob[]) => {
+      const bytes = photos.reduce((sum, file) => sum + file.size, 0)
+      const size = bytes < 1024 ** 2 ? Math.ceil(bytes / 1024) + ' KB' : (bytes / 1024 ** 2).toFixed(1) + ' MB'
+      setUsage(photos.length + ' 张 · ' + size)
+    }).catch(() => setUsage('无法读取'))
+  }, [])
+  return <div className="border-t pt-4 text-xs text-muted-foreground">
+    <div className="mb-1.5 flex justify-between"><span>票根原图</span><span className="text-foreground">{usage}</span></div>
+    <p className="leading-relaxed">仅保存在{localPlace()}，不随 WebDAV 同步，也不包含在备份中。清除数据前，请在场次详情中下载要保留的原图。</p>
+  </div>
+}
+
+export default function SettingsDialog({ films, open, onOpenChange, sync, syncing, focusSync, onApiKeysSaved }: Props) {
   // 同步区要等平台探测完才渲染：轮询到它出现再滚动（最多约 2 秒）
   useEffect(() => {
     if (!open || !focusSync) return
@@ -192,7 +226,7 @@ export default function SettingsDialog({ open, onOpenChange, sync, syncing, focu
                 <span>
                   <span className="block text-sm text-foreground">云端 AI</span>
                   <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-                    在本机遮挡检测到的票码，再将截图发给所选服务商。需要 API Key，可能产生费用。
+                    每张票单独确认，在本机遮挡检测到的票码后将图片发给所选服务商。需要 API Key，可能产生费用。
                   </span>
                 </span>
               </label>
@@ -242,8 +276,9 @@ export default function SettingsDialog({ open, onOpenChange, sync, syncing, focu
           )}
         </div>
 
+        <PhotoUsage />
         <div className="border-t border-border pt-4">
-          <Label className="mb-1.5 block text-xs text-muted-foreground">TMDB API Key（海报墙，可选）</Label>
+          <Label className="mb-1.5 block text-xs text-muted-foreground">TMDB API Key（海报与影片资料，可选）</Label>
           <Input
             type="password"
             className={inputCls}
@@ -252,15 +287,16 @@ export default function SettingsDialog({ open, onOpenChange, sync, syncing, focu
             placeholder="32 位 v3 API Key"
           />
           <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-            用于「海报墙」匹配影片海报。在 themoviedb.org 免费注册 → 设置 → API → 申请 Developer Key。默认仅保存在{localPlace()}里，可在下方 WebDAV 同步中手动开启加密同步；完整离线备份会包含明文 TMDB / OMDb Key。
+            匹配海报、演职员和剧情简介。可在 themoviedb.org 的「设置 → API」申请 Developer Key。默认保存在{localPlace()}，可选择通过 WebDAV 加密同步。完整备份含明文 TMDB 和 OMDb Key。
           </p>
           <KeyCheck service="TMDB" apiKey={tmdbKey} />
+          {open && films.size > 0 && <PosterStatus films={films} canMatch={!!savedTmdb && tmdbKey === savedTmdb} />}
         </div>
         <div className="border-t border-border pt-4">
           <Label htmlFor="omdb-key" className="mb-1.5 block text-xs text-muted-foreground">OMDb API Key（评分，可选）</Label>
           <Input id="omdb-key" type="password" className={inputCls} value={omdbKey}
             onChange={e => setOmdbDraft(e.target.value === savedOmdb ? null : e.target.value)} placeholder="OMDb API Key" />
-          <p className="mt-1.5 text-xs text-muted-foreground">放映时翻面查看 TMDB 评分。配置 TMDB 和 <a className="underline" href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noreferrer">OMDb</a> 后可显示 IMDb、烂番茄和 Metacritic 评分。</p>
+          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">详情和放映页可查看 TMDB 评分。同时配置 <a className="underline" href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noreferrer">OMDb</a> 后可显示 IMDb、烂番茄和 Metacritic 评分。</p>
           <KeyCheck service="OMDb" apiKey={omdbKey} />
         </div>
         <SyncSettings

@@ -1,38 +1,46 @@
-import { lazy, Suspense, useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid,
-  Tooltip, PieChart, Pie, Cell, BarChart, LabelList,
+  Tooltip, PieChart, Pie, Cell,
 } from 'recharts'
-import { Clapperboard, Film, MapPin, Wallet, Ticket, ImageDown, Loader2 } from 'lucide-react'
+import { Clapperboard, Film, MapPin, Wallet, Ticket, ImageDown } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import VisitList from '@/components/VisitList'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { brandColor, formatPrice } from '@/types/movie'
-import { overallStats, spendByCurrency, byYear, byFormat, topCinemas, byMonth, topRewatched, dayCounts, yoyCompare } from '@/lib/stats'
+import { brandColor, formatCategory, formatPrice, viewingYear } from '@/types/movie'
+import { overallStats, spendByCurrency, byYear, byFormat, topCinemas, byMonth, topRewatched, activitySummary, dayCounts, yoyCompare } from '@/lib/stats'
 import { chartPalette, useTheme } from '@/hooks/useTheme'
-import { getPosterCache, subscribePosters } from '@/lib/tmdb'
-import { downloadFile } from '@/lib/download'
-import { toast } from 'sonner'
 import Featured from './Featured'
-import type { MapProps } from './ViewingMap'
+import { useToday } from '@/hooks/useToday'
+import type { MovieRecord } from '@/types/movie'
+import type { OpenDetail } from '@/lib/library'
+import type { Catalog } from '@/lib/organize'
 
-const ViewingMap = lazy(() => import('./ViewingMap'))
-const NARROW_QUERY = '(max-width: 639px)'
-function subscribeNarrow(fn: () => void) {
-  const mq = window.matchMedia(NARROW_QUERY)
-  mq.addEventListener('change', fn)
-  return () => mq.removeEventListener('change', fn)
+import { sortRecords } from '@/lib/records'
+import { cinemaKey } from '@/lib/viewingMap'
+
+interface Selection {
+  label: string
+  filter: (record: MovieRecord) => boolean
 }
-const isNarrow = () => window.matchMedia(NARROW_QUERY).matches
 
-export default function StatsOverview({ records, ...locations }: MapProps) {
-  const [mapOpen, setMapOpen] = useState(false)
-  // 手机宽度：横向条形图的名称列收窄并截断，避免把柱条挤没、撑出横向滚动
-  const narrow = useSyncExternalStore(subscribeNarrow, isNarrow)
-  const clipLabel = (v: string) => (narrow && v.length > 8 ? v.slice(0, 7) + '…' : v)
-  const [year, setYear] = useState('all')
+export default function StatsOverview({ records, onOpen, onMap, onCatalog, onReview }: {
+  records: MovieRecord[]
+  onOpen: OpenDetail
+  onMap: (year?: number) => void
+  onReview: (year: number) => void
+  onCatalog: (mode: Catalog, siteKey?: string) => void
+}) {
+  const years = useMemo(() => [...new Set(records.map(viewingYear))].sort((a, b) => b - a), [records])
+  const [requested, setYear] = useState('all')
+  const [selection, setSelection] = useState<Selection>()
+  const [category, setCategory] = useState('')
+  const touch = useRef<{ x: number; y: number } | null>(null)
+  const year = years.includes(Number(requested)) ? requested : 'all'
   const isAll = year === 'all'
+  const today = useToday()
   const { isDark } = useTheme()
   const pal = chartPalette(isDark)
 
@@ -48,9 +56,8 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
     labelStyle: { color: pal.tooltipText, marginBottom: 2 },
   } as const
 
-  const years = useMemo(() => [...new Set(records.map(r => r.year))].sort((a, b) => b - a), [records])
   const filtered = useMemo(
-    () => (isAll ? records : records.filter(r => r.year === Number(year))),
+    () => (isAll ? records : records.filter(r => viewingYear(r) === Number(year))),
     [records, year, isAll]
   )
 
@@ -64,32 +71,23 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
   const heat = useMemo(() => (isAll ? null : dayCounts(records, Number(year))), [records, year, isAll])
   const yoy = useMemo(() => (isAll ? null : yoyCompare(records, Number(year))), [records, year, isAll])
 
-  // 年度报告分享图
-  const posters = useSyncExternalStore(subscribePosters, getPosterCache)
-  const [reviewOpen, setReviewOpen] = useState(false)
-  const [reviewUrl, setReviewUrl] = useState('')
-  const [reviewYear, setReviewYear] = useState(0)
-  const [generating, setGenerating] = useState(false)
-
-  const genReview = async () => {
-    const y = isAll ? Math.max(...records.map(r => r.year)) : Number(year)
-    setReviewYear(y)
-    setReviewOpen(true)
-    setReviewUrl('')
-    setGenerating(true)
-    try {
-      const { renderReviewCard } = await import('@/lib/reviewCard')
-      setReviewUrl(await renderReviewCard(records, y, posters))
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '生成失败')
-      setReviewOpen(false)
-    } finally {
-      setGenerating(false)
-    }
+  const active = formats.find(f => f.name === category)
+  const activity = heat && activitySummary(heat)
+  const visits = useMemo(() => selection ? sortRecords(filtered.filter(selection.filter), 'date', true) : [], [filtered, selection])
+  function showMonth(month: number) {
+    setSelection({ label: (isAll ? '历年' : year + ' 年 ') + month + ' 月', filter: r => Number(r.date.slice(5, 7)) === month })
+  }
+  function openFormat(name: string) {
+    setCategory(name)
+    setSelection({ label: name, filter: r => formatCategory(r) === name })
   }
   const hasForeign = spending.some(c => c.currency !== 'CNY')
 
   const trendData = isAll ? yearly : monthly
+  const choosePeriod = (i: number) => {
+    if (isAll) setYear(yearly[i].year)
+    else if (monthly[i].场次) showMonth(i + 1)
+  }
   const trendKey = isAll ? 'year' : 'month'
 
   const multiLine = (lines: string[]) => (
@@ -101,9 +99,9 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
   )
 
   const cards = [
-    { icon: Ticket, label: '观影场次', value: String(s.total) },
-    { icon: Film, label: '不同影片', value: String(s.films) },
-    { icon: MapPin, label: '打卡影院', value: String(s.cinemas) },
+    { icon: Ticket, label: '观影场次', value: String(s.total), action: () => setSelection({ label: isAll ? '全部场次' : year + ' 年观影', filter: () => true }) },
+    { icon: Film, label: '不同影片', value: String(s.films), action: () => onCatalog('titles') },
+    { icon: MapPin, label: '打卡影院', value: String(s.cinemas), action: () => onCatalog('cinemas') },
     {
       icon: Wallet,
       label: '累计花费',
@@ -115,13 +113,28 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
       icon: Clapperboard,
       label: '平均票价',
       value: spending.length
-        ? multiLine(spending.map(c => formatPrice(Math.round(c.avg * 10) / 10, c.currency)))
+        ? multiLine(spending.map(c => formatPrice(c.avg, c.currency)))
         : '—',
     },
   ]
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4"
+      onTouchStart={e => {
+        const point = e.touches[0]
+        touch.current = e.touches.length === 1 && !(e.target as Element).closest('[data-featured], [role="dialog"], [role="listbox"], .overflow-x-auto')
+          ? { x: point.clientX, y: point.clientY } : null
+      }}
+      onTouchEnd={e => {
+        if (!touch.current) return
+        const dx = e.changedTouches[0].clientX - touch.current.x
+        const dy = e.changedTouches[0].clientY - touch.current.y
+        touch.current = null
+        if (Math.abs(dx) < 64 || Math.abs(dx) <= Math.abs(dy) * 2) return
+        const tabs = ['all', ...years.map(String)]
+        const next = tabs[tabs.indexOf(year) + (dx < 0 ? 1 : -1)]
+        if (next) setYear(next)
+      }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="whitespace-nowrap text-sm font-medium text-muted-foreground">
           {isAll ? '全部年份的观影统计' : `${year} 年的观影统计`}
@@ -130,11 +143,11 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
           <Button variant="outline" size="sm"
             className="border-input bg-card text-muted-foreground hover:bg-accent hover:text-foreground"
             disabled={records.length === 0}
-            onClick={genReview}>
+            onClick={() => onReview(isAll ? years[0] : Number(year))}>
             <ImageDown className="mr-1.5 h-3.5 w-3.5" />年度报告
           </Button>
           <Select value={year} onValueChange={setYear}>
-            <SelectTrigger className="w-32 border-input bg-card text-foreground">
+            <SelectTrigger aria-label="统计年份" className="w-32 border-input bg-card text-foreground">
               <SelectValue placeholder="年份" />
             </SelectTrigger>
             <SelectContent className="border-input bg-popover text-popover-foreground">
@@ -145,38 +158,31 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
         </div>
       </div>
 
-      {!!filtered.length && <Featured key={year} records={filtered} all={records} />}
+      {!!filtered.length && <Featured key={year + today} today={today} records={filtered} all={records} onOpen={onOpen} />}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         {cards.map((c) => (
-          <Card key={c.label} className="border-border bg-card py-0">
-            <CardContent className="flex items-center gap-3 p-4">
+          <Card key={c.label} className="relative border-border bg-card py-0">
+            {c.action && <button className="absolute inset-0 rounded-xl hover:ring-1 hover:ring-amber-500" onClick={c.action}
+              aria-label={c.label === '打卡影院' ? '全部影院总览' : c.label === '不同影片' ? '全部影片纠错' : '查看场次'} />}
+            <CardContent className="flex min-w-0 items-center gap-2 p-3 sm:gap-3 sm:p-4">
               <div className="rounded-lg bg-amber-400/10 p-2">
                 <c.icon className="h-5 w-5 text-amber-500 dark:text-amber-400" />
               </div>
-              <div>
-                <div className="text-xs text-muted-foreground">{c.label}</div>
-                <div className="text-xl font-semibold text-foreground">{c.value}</div>
+              <div className="min-w-0">
+                <div className="text-xs text-muted-foreground">{c.label}{c.action && ' ›'}</div>
+                <div className="break-words text-lg font-semibold tabular-nums text-foreground sm:text-xl">{c.value}</div>
               </div>
             </CardContent>
           </Card>
         ))}
-        <button onClick={() => setMapOpen(true)} className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 text-left shadow-sm hover:border-amber-500">
+        <button onClick={() => onMap(isAll ? undefined : Number(year))} className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 text-left shadow-sm hover:border-amber-500">
           <MapPin className="h-9 w-9 shrink-0 rounded-lg bg-amber-400/10 p-2 text-amber-500" />
           <span><span className="block text-xs text-muted-foreground">观影地图 ›</span>
             <span className="text-xl font-semibold">{s.regions}</span> <span className="text-xs">座城市</span>
           </span>
         </button>
       </div>
-      <Dialog open={mapOpen} onOpenChange={setMapOpen}>
-        <DialogContent aria-describedby={undefined} className="flex h-[100dvh] max-w-full flex-col gap-0 rounded-none border-0 p-0 sm:max-w-full">
-          <DialogTitle className="px-5 py-4 text-base">观影地图 · {isAll ? '全部年份' : year}</DialogTitle>
-          {mapOpen && <Suspense fallback={<Loader2 className="m-auto animate-spin" />}>
-            <ViewingMap records={filtered} {...locations} />
-          </Suspense>}
-        </DialogContent>
-      </Dialog>
-
       {yoy && (yoy.prevCount > 0 || yoy.prevSpend > 0) && (
         <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-lg border border-border bg-card px-4 py-3 text-sm">
           <span className="text-muted-foreground">
@@ -187,7 +193,7 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
         </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         <Card className="border-border bg-card lg:col-span-3">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-foreground">
@@ -195,16 +201,18 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
               {hasForeign && <span className="ml-2 text-xs font-normal text-muted-foreground">（花费曲线仅计人民币票价）</span>}
             </CardTitle>
           </CardHeader>
-          <CardContent className="h-64">
+          <CardContent className="h-64 overflow-hidden">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={trendData} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+              <ComposedChart data={trendData} onClick={state => {
+                if (state?.activeTooltipIndex != null) choosePeriod(Number(state.activeTooltipIndex))
+              }} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={pal.grid} vertical={false} />
                 <XAxis dataKey={trendKey} tick={{ fill: pal.tick, fontSize: 12 }} axisLine={{ stroke: pal.axis }} tickLine={false} />
                 <YAxis yAxisId="l" tick={{ fill: pal.tick, fontSize: 12 }} axisLine={false} tickLine={false} />
                 <YAxis yAxisId="r" orientation="right" tick={{ fill: pal.tick, fontSize: 12 }} axisLine={false} tickLine={false} />
                 <Tooltip {...TT} cursor={{ fill: pal.cursor }} />
-                <Bar yAxisId="l" dataKey="场次" fill="#f59e0b" radius={[4, 4, 0, 0]} maxBarSize={36} />
-                <Line yAxisId="r" type="monotone" dataKey="花费" stroke="#38bdf8" strokeWidth={2} dot={{ r: 3 }} />
+                <Bar yAxisId="l" dataKey="场次" cursor="pointer" fill="#f59e0b" radius={[4, 4, 0, 0]} maxBarSize={36} />
+                <Line yAxisId="r" type="monotone" dataKey="花费" stroke="#38bdf8" strokeWidth={2} dot={{ r: 3 }} activeDot={{ cursor: 'pointer' }} />
               </ComposedChart>
             </ResponsiveContainer>
           </CardContent>
@@ -215,10 +223,13 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
             <CardTitle className="text-sm font-medium text-foreground">制式分布</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="h-56">
+            <div className="relative h-56 overflow-hidden">
+              <div className="pointer-events-none absolute inset-0 grid place-items-center text-center">
+                <span className="text-lg font-semibold tabular-nums">{active ? Math.round(active.share * 100) + '%' : s.total + ' 场'}</span>
+              </div>
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={formats} dataKey="value" nameKey="name" innerRadius={50} outerRadius={82} paddingAngle={2} strokeWidth={0}>
+                  <Pie cursor="pointer" onClick={(_, i) => openFormat(formats[i].name)} data={formats} dataKey="value" nameKey="name" innerRadius={50} outerRadius={82} paddingAngle={2} strokeWidth={0}>
                     {formats.map(f => (
                       <Cell key={f.name} fill={brandColor(f.name)} />
                     ))}
@@ -229,85 +240,53 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
             </div>
             <div className="flex flex-wrap justify-center gap-x-4 gap-y-1.5 pb-2 pt-1">
               {formats.map(f => (
-                <span key={f.name} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span className="h-2 w-2 rounded-full" style={{ background: brandColor(f.name) }} />
-                  {f.name} {f.value}
-                </span>
+                <button key={f.name} onClick={() => openFormat(f.name)} aria-pressed={category === f.name}
+                  className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted aria-pressed:bg-muted aria-pressed:text-foreground">
+                  <span className="size-2 rounded-full" style={{ background: brandColor(f.name) }} />
+                  {f.name} {f.value} 场
+                </button>
               ))}
             </div>
           </CardContent>
         </Card>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card className="border-border bg-card">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-foreground">常去影院 TOP 10</CardTitle>
-          </CardHeader>
-          <CardContent className="h-72 px-3 sm:px-6">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={cinemas} layout="vertical" margin={{ top: 0, right: 28, left: narrow ? 0 : 8, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke={pal.grid} horizontal={false} />
-                <XAxis type="number" tick={{ fill: pal.tick, fontSize: 12 }} axisLine={false} tickLine={false} />
-                <YAxis type="category" dataKey="name" width={narrow ? 104 : 170} tick={{ fill: pal.tickStrong, fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={clipLabel} />
-                <Tooltip {...TT} cursor={{ fill: pal.cursor }} formatter={(v: number, _n, item) => [`${v} 场`, (item as { payload?: { full?: string } })?.payload?.full ?? '']} />
-                <Bar dataKey="value" fill="#38bdf8" radius={[0, 4, 4, 0]} maxBarSize={18}>
-                  <LabelList dataKey="value" position="right" fill={pal.tick} fontSize={11} />
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
+      <Card className="gap-4">
+        <CardHeader>
+          <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
+            {isAll ? '月份分布（历年合计）' : year + ' 年各月明细'}
+            <span className="text-xs font-normal text-muted-foreground">场次 · 人民币花费</span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="grid grid-cols-3 gap-2 px-3 sm:grid-cols-6 sm:px-6 xl:grid-cols-12">
+          {monthly.map((m, i) => <button key={m.month} className="rounded-lg bg-muted/60 px-1.5 py-2 text-sm tabular-nums hover:bg-amber-400/15 disabled:opacity-50"
+            disabled={!m.场次} onClick={() => showMonth(i + 1)}>
+            <span className="text-xs text-muted-foreground">{m.month}</span>
+            <span className="my-0.5 block font-semibold">{m.场次} 场</span>
+            <span className="block truncate text-xs text-muted-foreground">{formatPrice(m.花费)}</span>
+          </button>)}
+        </CardContent>
+      </Card>
 
-        {isAll ? (
-          <Card className="border-border bg-card">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-foreground">月份分布（历年合计）</CardTitle>
-            </CardHeader>
-            <CardContent className="h-72">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={monthly} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={pal.grid} vertical={false} />
-                  <XAxis dataKey="month" tick={{ fill: pal.tick, fontSize: 12 }} axisLine={{ stroke: pal.axis }} tickLine={false} />
-                  <YAxis tick={{ fill: pal.tick, fontSize: 12 }} axisLine={false} tickLine={false} />
-                  <Tooltip {...TT} cursor={{ fill: pal.cursor }} />
-                  <Bar dataKey="场次" fill="#a78bfa" radius={[4, 4, 0, 0]} maxBarSize={30} />
-                </BarChart>
-              </ResponsiveContainer>
-            </CardContent>
-          </Card>
-        ) : (
-          <Card className="border-border bg-card">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-foreground">{year} 年二刷的影片</CardTitle>
-            </CardHeader>
-            <CardContent className="h-72 px-3 sm:px-6">
-              {rewatched.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={rewatched} layout="vertical" margin={{ top: 0, right: 28, left: narrow ? 0 : 8, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={pal.grid} horizontal={false} />
-                    <XAxis type="number" allowDecimals={false} tick={{ fill: pal.tick, fontSize: 12 }} axisLine={false} tickLine={false} />
-                    <YAxis type="category" dataKey="name" width={narrow ? 104 : 170} tick={{ fill: pal.tickStrong, fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={clipLabel} />
-                    <Tooltip {...TT} cursor={{ fill: pal.cursor }} formatter={(v: number) => [`${v} 次`, '观看']} />
-                    <Bar dataKey="value" fill="#f59e0b" radius={[0, 4, 4, 0]} maxBarSize={18}>
-                      <LabelList dataKey="value" position="right" fill={pal.tick} fontSize={11} />
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  这一年没有二刷的影片
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Ranking title="常去影院" items={cinemas} onPick={i => {
+          const c = cinemas[i]
+          if (isAll) onCatalog('cinemas', c.key)
+          else setSelection({ label: c.full, filter: r => cinemaKey(r.region, r.cinema) === c.key })
+        }} />
+        <Ranking title={isAll ? '重看影片' : year + ' 年二刷的影片'} items={rewatched} onPick={i => {
+          const title = rewatched[i].name
+          setSelection({ label: '《' + title + '》', filter: r => r.title.trim() === title })
+        }} />
       </div>
 
       {heat && (
         <Card className="border-border bg-card">
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-foreground">{year} 年观影日历</CardTitle>
+            <CardTitle className="text-sm font-medium text-foreground">{year} 年观影日历 · {activity?.activeDays} 个观影日</CardTitle>
+            {activity?.busiestDay && activity.busiestDay.count > 1 && <p className="text-xs text-muted-foreground">
+              最忙的一天 · {activity.busiestDay.month} 月 {activity.busiestDay.day} 日连看 {activity.busiestDay.count} 场
+            </p>}
           </CardHeader>
           <CardContent>
             <div className="space-y-1 overflow-x-auto pb-1">
@@ -319,13 +298,18 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
                     <span className="w-8 shrink-0 text-right text-[10px] text-muted-foreground">{month}月</span>
                     {Array.from({ length: 31 }, (_, di) => {
                       const day = di + 1
-                      if (day > dim) return <span key={day} className="h-3 w-3 shrink-0" />
+                      if (day > dim) return <span key={day} className="size-4 shrink-0" />
                       const c = heat.get(`${month}-${day}`) ?? 0
                       return (
-                        <span
+                        <button disabled={!c}
                           key={day}
+                          aria-label={`${month}月${day}日 · ${c} 场`}
+                          onClick={() => {
+                            const list = filtered.filter(r => r.date === `${year}.${String(month).padStart(2, '0')}.${String(day).padStart(2, '0')}`)
+                            if (list.length) onOpen(list[0], list)
+                          }}
                           title={`${month}月${day}日${c ? ` · ${c} 场` : ''}`}
-                          className={`h-3 w-3 shrink-0 rounded-[2px] ${c ? '' : 'bg-muted/60'}`}
+                          className={`size-4 shrink-0 rounded-[3px] ${c ? 'hover:ring-2 hover:ring-amber-600' : 'bg-muted/60'}`}
                           style={c ? { backgroundColor: `rgba(245,158,11,${c >= 3 ? 1 : c === 2 ? 0.7 : 0.4})` } : undefined}
                         />
                       )
@@ -344,39 +328,38 @@ export default function StatsOverview({ records, ...locations }: MapProps) {
           </CardContent>
         </Card>
       )}
-      {/* 年度报告预览 */}
-      <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto border-border bg-background text-foreground sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{reviewYear} 观影报告</DialogTitle>
-          </DialogHeader>
-          <div className="flex items-center justify-center rounded-lg border border-border bg-muted/40 p-3">
-            {reviewUrl ? (
-              <img src={reviewUrl} alt={`${reviewYear} 观影报告`} className="max-h-[60vh] w-auto rounded-md" />
-            ) : (
-              <div className="flex h-40 items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin text-amber-500 dark:text-amber-400" />
-                {generating ? '正在生成…' : ''}
-              </div>
-            )}
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" className="border-input bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
-              onClick={() => setReviewOpen(false)}>关闭</Button>
-            <Button className="bg-amber-500 text-stone-950 hover:bg-amber-400" disabled={!reviewUrl}
-              onClick={() => downloadFile(reviewUrl, `${reviewYear}观影报告.png`)}>
-              <ImageDown className="mr-1.5 h-4 w-4" />下载 PNG
-            </Button>
-          </div>
+      {selection && <Dialog open onOpenChange={open => !open && setSelection(undefined)}>
+        <DialogContent aria-describedby={undefined} className="flex max-h-[85dvh] flex-col gap-3 overflow-hidden p-4 sm:max-w-xl sm:p-6">
+          <DialogTitle className="break-words pr-6">{selection.label}</DialogTitle>
+          <p className="text-sm tabular-nums text-muted-foreground">
+            {[visits.length + ' 场', ...spendByCurrency(visits).map(s => formatPrice(s.spend, s.currency))].join(' · ')}
+          </p>
+          <div className="overflow-y-auto overscroll-contain"><VisitList records={visits} onOpen={onOpen} /></div>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
     </div>
   )
 }
 
+function Ranking({ title, items, onPick }: { title: string; items: { name: string; full?: string; value: number }[]; onPick: (index: number) => void }) {
+  return <Card className="gap-4">
+    <CardHeader><CardTitle className="text-sm font-medium">{title}</CardTitle></CardHeader>
+    <CardContent>
+      {items.length ? items.map(({ name, full, value }, i) => <button key={i} onClick={() => onPick(i)}
+        className="group flex w-full items-center gap-3 py-1.5 text-left text-xs hover:text-amber-700 dark:hover:text-amber-400" title={full || name}>
+        <span className="w-[46%] shrink-0 truncate">{full || name}</span>
+        <span className="h-2 flex-1 rounded-full bg-muted">
+          <span className="block h-full rounded-full bg-amber-500/80 group-hover:bg-amber-500" style={{ width: value * 100 / items[0].value + '%' }} />
+        </span>
+        <span className="w-12 shrink-0 text-right tabular-nums">{value} 场</span>
+      </button>) : <p className="text-sm text-muted-foreground">暂无记录</p>}
+    </CardContent>
+  </Card>
+}
+
 /** 同比数字：当前值 vs 去年同期，带涨跌箭头和百分比 */
 function Delta({ label, cur, prev, prefix = '' }: { label: string; cur: number; prev: number; prefix?: string }) {
-  const diff = cur - prev
+  const diff = Math.round((cur - prev) * 100) / 100
   const pct = prev > 0 ? Math.round((diff / prev) * 100) : null
   const up = diff > 0
   return (

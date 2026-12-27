@@ -143,15 +143,18 @@ export function subscribePosters(fn: () => void): () => void {
 }
 
 /** 整体替换条目表（同步应用合并结果、导入设置时用） */
-export function replacePosterEntries(next: PosterEntries) {
+function publishPosters(next: PosterEntries) {
   entries = next
   view = null
+  listeners.forEach(fn => fn())
+}
+
+export function replacePosterEntries(next: PosterEntries) {
   try {
     localStorage.setItem(POSTER_CACHE_STORAGE, JSON.stringify(next))
-  } catch {
-    /* 超出容量时放弃持久化，内存中的结果仍可用 */
-  }
-  listeners.forEach(fn => fn())
+  } catch { return false }
+  publishPosters(next)
+  return true
 }
 
 /**
@@ -168,26 +171,50 @@ export function setPosterMatches(patch: PosterCache, manual: boolean) {
     next[k] = { match, updatedAt: manual ? now : 0 }
     changed = true
   }
-  if (changed) replacePosterEntries(next)
+  return !changed || replacePosterEntries(next)
+}
+
+/** 同一部影片跨年重看，已有的各年条目和首次观影年的匹配一起改。 */
+export function matchForTitle(title: string, year: number, match: PosterMatch | null) {
+  const patch: PosterCache = { [cacheKey(title, year)]: match }
+  for (const key of Object.keys(getPosterCache())) {
+    if (key.slice(0, key.lastIndexOf('|')) === title) patch[key] = match
+  }
+  return setPosterMatches(patch, true)
 }
 
 /** 重新从 localStorage 读取（导入设置后刷新内存） */
 export function reloadPosterEntries() {
-  replacePosterEntries(loadPosterEntries())
+  publishPosters(loadPosterEntries())
 }
 
-/**
- * 查一条记录的海报：先按 片名|年份 精确查，跨年重看的片再退化为按片名找任意年份。
- * undefined = 尚未匹配过，null = 匹配过但没搜到。
- */
-export function findPoster(cache: PosterCache, title: string, year: number): PosterMatch | null | undefined {
+// 缓存整表替换，跨年重看和未匹配片名只需在每份快照首次查询时建立年份索引。
+const posterYears = new WeakMap<object, Map<string, number[]>>()
+
+export function findPoster<T>(cache: Record<string, T>, title: string, year: number): T | undefined {
   const direct = cache[cacheKey(title, year)]
   if (direct !== undefined) return direct
-  const prefix = `${title}|`
-  for (const k in cache) {
-    if (k.startsWith(prefix)) return cache[k]
+  let years = posterYears.get(cache)
+  if (!years) {
+    years = new Map<string, number[]>()
+    for (const k in cache) {
+      const bar = k.lastIndexOf('|')
+      const name = k.slice(0, bar)
+      const y = Number(k.slice(bar + 1))
+      if (bar < 0 || !Number.isInteger(y)) continue
+      const list = years.get(name) ?? []
+      list.push(y)
+      years.set(name, list)
+    }
+    posterYears.set(cache, years)
   }
-  return undefined
+  const list = years.get(title)
+  if (!list) return
+  const closest = list.reduce((a, b) => {
+    const d = Math.abs(year - a) - Math.abs(year - b)
+    return d < 0 || (d === 0 && a < b) ? a : b
+  })
+  return cache[cacheKey(title, closest)]
 }
 
 export function posterUrl(path: string | null, size: 'w92' | 'w154' | 'w185' | 'w342' | 'w500' = 'w342'): string | null {
@@ -197,26 +224,35 @@ export function posterUrl(path: string | null, size: 'w92' | 'w154' | 'w185' | '
 interface TmdbResult {
   id: number
   title?: string
+  original_title?: string
+  overview?: string
   poster_path?: string | null
   release_date?: string
 }
 
-/** 搜索候选（最多 8 条），用于自动匹配和手动换海报 */
-export async function searchMovie(title: string, year: number | null, key: string): Promise<PosterMatch[]> {
+export interface PosterCandidate {
+  match: PosterMatch
+  originalTitle: string
+  overview: string
+}
+
+export async function searchCandidates(title: string, year: number | null, key: string, signal?: AbortSignal): Promise<PosterCandidate[]> {
   const url = new URL('https://api.tmdb.org/3/search/movie')
   url.searchParams.set('api_key', key)
   url.searchParams.set('query', title)
   if (year) url.searchParams.set('year', String(year))
   url.searchParams.set('language', 'zh-CN')
-  const res = await fetch(url)
+  const res = await fetch(url, { signal })
   if (res.status === 401) throw new Error('TMDB_KEY_INVALID')
   if (!res.ok) throw new Error(`TMDB 请求失败（HTTP ${res.status}）`)
   const data = (await res.json()) as { results?: TmdbResult[] }
-  return (data.results ?? []).slice(0, 8).map(r => ({
-    id: r.id,
-    poster: r.poster_path ?? null,
-    title: r.title ?? title,
-    year: r.release_date ? parseInt(r.release_date.slice(0, 4), 10) : null,
+  return (data.results ?? []).slice(0, 20).map(r => ({
+    match: {
+      id: r.id, poster: r.poster_path ?? null, title: r.title ?? title,
+      year: r.release_date && /^\d{4}/.test(r.release_date) ? Number(r.release_date.slice(0, 4)) : null,
+    },
+    originalTitle: r.original_title ?? '',
+    overview: r.overview ?? '',
   }))
 }
 
@@ -229,9 +265,9 @@ export function pickBest(candidates: PosterMatch[]): PosterMatch | null {
 // —— 自动匹配队列：海报墙、全部记录页共用，同一部片不会重复请求 ——
 
 const CONCURRENCY = 3
-/** 已排队或请求中的 key */
-const pending = new Set<string>()
-const queue: { key: string; title: string; year: number }[] = []
+interface Job { key: string; title: string; year: number; controller: AbortController }
+const pending = new Map<string, Job>()
+const queue: Job[] = []
 let running = 0
 let keyInvalidNotified = false
 const fetchListeners = new Set<() => void>()
@@ -240,6 +276,20 @@ let onKeyInvalid: (() => void) | null = null
 /** 有无正在进行的自动匹配（给界面显示进度） */
 export function isMatchingPosters(): boolean {
   return pending.size > 0
+}
+
+export function remainingPosters() {
+  return pending.size
+}
+
+/** 片库改名、删片、补记更早的场次后，旧请求不能再写入缓存。 */
+export function discardStalePosters(films: ReadonlyMap<string, { firstYear: number }>) {
+  for (const job of pending.values()) {
+    if (films.get(job.title)?.firstYear === job.year) continue
+    pending.delete(job.key)
+    job.controller.abort()
+  }
+  notifyMatching()
 }
 
 export function subscribeMatching(fn: () => void): () => void {
@@ -259,19 +309,22 @@ function notifyMatching() {
 function pump() {
   while (running < CONCURRENCY && queue.length > 0) {
     const job = queue.shift()!
+    const { signal } = job.controller
+    if (signal.aborted) continue
     const apiKey = getTmdbKey()
-    if (!apiKey) {
+    if (!apiKey || findPoster(getPosterCache(), job.title, job.year) !== undefined) {
       pending.delete(job.key)
       continue
     }
     running += 1
-    searchMovie(job.title, job.year, apiKey)
+    searchCandidates(job.title, job.year, apiKey, signal)
       .then(cands => {
-        setPosterMatches({ [job.key]: pickBest(cands) }, false)
+        if (signal.aborted || apiKey !== getTmdbKey() || findPoster(getPosterCache(), job.title, job.year) !== undefined) return
+        setPosterMatches({ [job.key]: pickBest(cands.slice(0, 8).map(c => c.match)) }, false)
       })
       .catch(e => {
         // 网络等错误不写缓存，下次进页面重试；Key 无效时清空队列，免得每条都报一次
-        if (e instanceof Error && e.message === 'TMDB_KEY_INVALID' && apiKey === getTmdbKey()) {
+        if (!signal.aborted && e instanceof Error && e.message === 'TMDB_KEY_INVALID' && apiKey === getTmdbKey()) {
           for (const j of queue) pending.delete(j.key)
           queue.length = 0
           if (!keyInvalidNotified) {
@@ -282,10 +335,11 @@ function pump() {
       })
       .finally(() => {
         running -= 1
-        pending.delete(job.key)
-        if (apiKey !== getTmdbKey()) ensurePosters([job])
+        if (!signal.aborted) {
+          pending.delete(job.key)
+          if (apiKey !== getTmdbKey()) ensurePosters([job])
+        }
         pump()
-        notifyMatching()
       })
   }
   notifyMatching()
@@ -307,8 +361,9 @@ export function ensurePosters(films: { title: string; year: number }[]) {
   for (const f of films) {
     const key = cacheKey(f.title, f.year)
     if (pending.has(key) || findPoster(cache, f.title, f.year) !== undefined) continue
-    pending.add(key)
-    queue.push({ key, title: f.title, year: f.year })
+    const job = { key, title: f.title, year: f.year, controller: new AbortController() }
+    pending.set(key, job)
+    queue.push(job)
     added = true
   }
   if (added) pump()

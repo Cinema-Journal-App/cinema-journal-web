@@ -41,16 +41,34 @@ describe('loadSnapshot', () => {
     const first = loadSnapshot().records[0].id
     expect(loadSnapshot().records[0].id).toBe(first)
   })
+  it('主动恢复演示后，刷新和紧急导出都不会重新载入 v1', () => {
+    store.set(LEGACY_STORAGE_KEY, JSON.stringify([{ id: 1, title: '旧' }]))
+    store.set('movie-db-demo-api-keys', JSON.stringify({ schema: 3, records: [], tombstones: [] }))
+    expect(loadSnapshot().records[0].id).toBe('demo-1')
+    expect(readStoredRecords()).toEqual([])
+    expect(store.has(STORAGE_KEY)).toBe(false)
+  })
   it('v2 已存在时忽略 v1（旧版页面后写的 v1 不会覆盖）', () => {
     store.set(STORAGE_KEY, JSON.stringify({ schema: 2, records: [{ id: 'x', title: '新' }], tombstones: [] }))
     store.set(LEGACY_STORAGE_KEY, JSON.stringify([{ id: 1, title: '旧' }]))
     expect(loadSnapshot().records.map(r => r.title)).toEqual(['新'])
   })
-  it('v2 版本过新：不覆盖存储，回退演示数据', () => {
+  it('v2 版本过新时停止载入，也不从旧片库导出过期数据', () => {
     const raw = JSON.stringify({ schema: 9, records: [] })
     store.set(STORAGE_KEY, raw)
-    expect(loadSnapshot().records[0].id).toBe('demo-1')
+    store.set(LEGACY_STORAGE_KEY, JSON.stringify([{ title: '旧' }]))
+    expect(loadSnapshot).toThrow('更新版本')
+    expect(readStoredRecords()).toBeNull()
     expect(store.get(STORAGE_KEY)).toBe(raw)
+  })
+  it('损坏的本机片库保留原文，合法的空库仍可打开', () => {
+    for (const raw of ['{"schema":', '{"schema":3,"records":[{"title":"有效"},{}]}']) {
+      store.set(STORAGE_KEY, raw)
+      expect(loadSnapshot).toThrow('原始存档')
+      expect(store.get(STORAGE_KEY)).toBe(raw)
+    }
+    store.set(STORAGE_KEY, '{"schema":3,"records":[]}')
+    expect(loadSnapshot().records).toEqual([])
   })
 })
 

@@ -1,235 +1,160 @@
-/**
- * 年度观影报告分享图：canvas 绘制 1000px 宽竖版 PNG，高度按内容自适应。
- * 结构：品牌行 → 大标题 → 四项大数字 → 同比 → 制式分布条 → 观影日历热力 →
- *      常去影院 / 二刷影片 双栏 → 海报条 → 底部条码。
- * 没数据的板块自动跳过（如无二刷影片、无海报缓存）。
- */
-import type { MovieRecord } from '@/types/movie'
-import { brandColor, formatPrice } from '@/types/movie'
-import { overallStats, spendByCurrency, byFormat, topCinemas, topRewatched, dayCounts, yoyCompare } from '@/lib/stats'
-import { findPoster, posterUrl, type PosterCache } from '@/lib/tmdb'
-import {
-  AMBER, BG, FG, MUTED, FONT,
-  dashedHLine, drawBarcode, drawLetterSpaced, loadImage, drawCoverImage, ellipsis,
-} from '@/lib/canvasKit'
+import { formatPrice, viewingYear, type MovieRecord } from '@/types/movie'
+import { sortRecords } from './records'
+import { overallStats, spendByCurrency, byFormat, byMonth, topCinemas, topRewatched, dayCounts, yoyCompare } from './stats'
+import { findPoster, posterUrl, type PosterCache } from './tmdb'
+import { FONT, paper, type Paper, paperTint, chainImage, drawChain, dashedHLine, drawBarcode, drawLetterSpaced, loadImage, drawCoverImage, ellipsis, roundedRect, png } from './canvasKit'
 
-const W = 1000
-const MARGIN = 56
-const RIGHT = W - MARGIN
-const SEC = 52 // 板块间距
+const width = 1200
+const left = 72
+const right = width - left
+const inner = right - left
 
-const CELL = 16
-const GAP = 4
-
-export async function renderReviewCard(records: MovieRecord[], year: number, posters: PosterCache): Promise<string> {
-  const list = records.filter(r => r.year === year)
-  if (list.length === 0) throw new Error('这一年没有记录')
-
-  // ── 数据准备 ──
-  const s = overallStats(list)
-  const spending = spendByCurrency(list)
-  const formats = byFormat(list).slice(0, 5)
-  const cinemas = topCinemas(list, 3)
-  const rewatched = topRewatched(list, 5)
-  const heat = dayCounts(list, year)
-  const yoy = yoyCompare(records, year)
-  const hasYoy = !!(yoy && (yoy.prevCount > 0 || yoy.prevSpend > 0))
-  const maxCols = Math.max(cinemas.length, rewatched.length)
-
-  // 海报条：当年看过且已缓存海报的影片（最近在前，最多 8 张）
+async function covers(list: MovieRecord[], posters: PosterCache) {
   const seen = new Set<string>()
-  const posterFilms: { title: string; poster: string }[] = []
-  for (const r of [...list].sort((a, b) => b.date.localeCompare(a.date))) {
+  const urls: string[] = []
+  for (const r of list) {
     if (seen.has(r.title)) continue
     seen.add(r.title)
-    const match = findPoster(posters, r.title, r.year)
-    const url = match?.poster ? posterUrl(match.poster, 'w154') : null
-    if (url) posterFilms.push({ title: r.title, poster: url })
-    if (posterFilms.length >= 8) break
+    const url = posterUrl(findPoster(posters, r.title, r.year)?.poster ?? null)
+    if (url) urls.push(url)
+    if (urls.length === 8) break
+  }
+  return (await Promise.all(urls.map(loadImage))).filter(img => img !== null)
+}
+
+/** 与统计页共用场次、花费和日历口径。每种币种分别显示金额和有票价的场数。 */
+export async function renderReviewCard(records: MovieRecord[], year: number, posters: PosterCache, tone: Paper) {
+  const list = sortRecords(records.filter(r => viewingYear(r) === year), 'date', true)
+  if (!list.length) throw new Error('这一年没有记录')
+  const stats = overallStats(list)
+  const spending = spendByCurrency(list)
+  const heat = dayCounts(list, year)
+  const yoy = yoyCompare(records, year)
+  const months = byMonth(list)
+  const formats = byFormat(list)
+  const cinemas = topCinemas(list, 5)
+  const rewatches = topRewatched(list, 5)
+  const [imgs, logos] = await Promise.all([
+    covers(list, posters),
+    Promise.all(cinemas.map(c => chainImage(c.full, c.latestDate))),
+  ])
+  const { bg, fg, muted, accent, surface } = paper[tone]
+  const hasYoy = yoy && yoy.prevCount > 0
+  const extraSpend = (Math.max(1, Math.ceil(spending.length / 2)) - 2) * 124
+  const monthY = 1090 + extraSpend - (hasYoy ? 0 : 86)
+  const formatY = monthY + 482
+  const calendarY = formatY + 144 + formats.length * 70
+  const rankY = calendarY + 625
+  const rankRows = Math.max(rewatches.length, cinemas.length)
+  const postersY = rankY + (rankRows ? 155 + 68 * rankRows : 0)
+  const footer = postersY - 15 + Math.ceil(imgs.length / 4) * 543
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = footer + 209
+  const ctx = canvas.getContext('2d')!
+  function text(s: string, x: number, y: number, size: number, color = fg, weight = 500, w = inner, align: CanvasTextAlign = 'left') {
+    ctx.font = `${weight} ${size}px ${FONT}`
+    ctx.fillStyle = color
+    ctx.textAlign = align
+    ctx.fillText(ellipsis(ctx, s, w), x, y)
+    ctx.textAlign = 'left'
+  }
+  function box(x: number, y: number, w: number, h: number, color: string, radius: number) {
+    ctx.fillStyle = color
+    roundedRect(ctx, x, y, w, h, radius)
+    ctx.fill()
+  }
+  function heading(title: string, y: number, caption: string) {
+    text(title, left, y, 43, fg, 700)
+    text(caption, right, y - 3, 28, muted, 500, 700, 'right')
   }
 
-  // ── 预排版：自顶向下计算各板块 y 位置与总高 ──
-  let y = 330 // header（品牌行 + 大标题 + 四项数字）固定占 330
-  if (hasYoy) y += 56
-  const fmtY = y + SEC
-  y = fmtY + 44 + formats.length * 34
-  const heatY = y + SEC
-  y = heatY + 44 + 12 * (CELL + GAP)
-  const colsY = y + SEC
-  y = colsY + 44 + maxCols * 40
-  const posterY = posterFilms.length > 0 ? y + SEC : -1
-  if (posterY > 0) y = posterY + 44 + 144
-  const footerLineY = y + 36
-  const H = footerLineY + 96
-
-  const canvas = document.createElement('canvas')
-  canvas.width = W
-  canvas.height = H
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('canvas 不可用')
-
-  ctx.fillStyle = BG
-  ctx.fillRect(0, 0, W, H)
-  ctx.textBaseline = 'alphabetic'
-
-  // ── 头部 ──
-  ctx.fillStyle = AMBER
-  ctx.font = `500 18px ${FONT}`
-  drawLetterSpaced(ctx, '观影数据库 · MOVIE TRACKER', MARGIN, 64, 3)
-
-  ctx.fillStyle = FG
-  ctx.font = `700 76px ${FONT}`
-  ctx.fillText(`${year}`, MARGIN, 160)
-  const yearW = ctx.measureText(`${year}`).width
-  ctx.font = `700 40px ${FONT}`
-  ctx.fillText('观影报告', MARGIN + yearW + 20, 158)
-
-  ctx.font = `400 16px ${FONT}`
-  ctx.fillStyle = MUTED
-  ctx.textAlign = 'right'
-  ctx.fillText(`生成于 ${new Date().toISOString().slice(0, 10)}`, RIGHT, 64)
-  ctx.textAlign = 'left'
-
-  // ── 四项大数字（总花费：最大币种为主，其余币种小字附注） ──
-  const tiles: { label: string; value: string; sub?: string }[] = [
-    { label: '观影场次', value: String(s.total) },
-    { label: '不同影片', value: String(s.films) },
-    { label: '打卡影院', value: String(s.cinemas) },
-    spending.length
-      ? {
-          label: '总花费',
-          value: formatPrice(spending[0].spend, spending[0].currency),
-          sub: spending.length > 1 ? `另有 ${spending.slice(1).map(c => formatPrice(c.spend, c.currency)).join(' · ')}` : undefined,
-        }
-      : { label: '总花费', value: '—' },
-  ]
-  const colW = (RIGHT - MARGIN) / tiles.length
-  tiles.forEach((t, i) => {
-    const x = MARGIN + i * colW
-    ctx.font = `700 ${t.value.length > 8 ? 30 : 44}px ${FONT}`
-    ctx.fillStyle = i === 0 ? AMBER : FG
-    ctx.fillText(t.value, x, 250)
-    ctx.font = `400 17px ${FONT}`
-    ctx.fillStyle = MUTED
-    ctx.fillText(t.label, x, 280)
-    if (t.sub) {
-      ctx.font = `400 15px ${FONT}`
-      ctx.fillStyle = MUTED
-      ctx.fillText(ellipsis(ctx, t.sub, colW - 16), x, 304)
-    }
+  box(0, 0, width, canvas.height, bg, 0)
+  box(0, 0, width, 14, accent, 0)
+  ctx.font = `650 34px ${FONT}`
+  ctx.fillStyle = accent
+  drawLetterSpaced(ctx, '影见   CINEMA JOURNAL', left, 110, 5)
+  text('YEAR IN REVIEW', right, 110, 28, muted, 600, 410, 'right')
+  text(String(year), left - 6, 282, 152, fg, 750)
+  text('观影报告', right, 275, 68, fg, 700, 500, 'right')
+  dashedHLine(ctx, left, 332, right)
+  const metrics = [['场观影', stats.total], ['部影片', stats.films], ['家影院', stats.cinemas], ['座城市', stats.regions]] as const
+  metrics.forEach(([label, value], i) => {
+    const x = left + (inner / 4) * i
+    text(String(value), x, 440, 76, i ? fg : accent, 700)
+    text(label, x + 2, 494, 30, muted)
   })
 
-  // ── 同比 ──
-  if (hasYoy && yoy) {
-    const diff = yoy.count - yoy.prevCount
-    const pct = yoy.prevCount > 0 ? Math.round((diff / yoy.prevCount) * 100) : null
-    ctx.font = `400 20px ${FONT}`
-    ctx.fillStyle = MUTED
-    ctx.fillText(`较 ${year - 1} 年同期（1–${yoy.maxMonth}月）：场次 ${yoy.count} vs ${yoy.prevCount}`, MARGIN, 350)
-    if (diff !== 0) {
-      ctx.fillStyle = diff > 0 ? '#4ade80' : '#fb7185'
-      ctx.font = `600 20px ${FONT}`
-      ctx.fillText(`${diff > 0 ? '↑' : '↓'}${Math.abs(diff)}${pct !== null ? `（${diff > 0 ? '+' : ''}${pct}%）` : ''}`, MARGIN + 400, 350)
-    }
+  heading('观影花费', 612, spending.length ? '按票价币种分别统计' : '本年未记录票价')
+  box(left, 654, inner, 284 + extraSpend, surface, 28)
+  spending.forEach((s, i) => {
+    const x = left + 40 + (i % 2) * 520
+    const y = 732 + Math.floor(i / 2) * 124
+    text(formatPrice(s.spend, s.currency), x, y, 44, fg, 700, 452)
+    text(`${s.count} 场  ·  均价 ${formatPrice(s.avg, s.currency)}`, x, y + 44, 27, muted, 500, 450)
+  })
+  if (!spending.length) text('—', left + 40, 746, 45, muted)
+  if (hasYoy) {
+    const diff = (v: number, pct: number | null) => (v > 0 ? '+' : '') + v + (pct === null ? '' : `（${pct > 0 ? '+' : ''}${pct}%）`)
+    text(`较 ${year - 1} 年同期   场次 ${diff(yoy.countDelta, yoy.countPercent)}     人民币花费 ${diff(yoy.spendDelta, yoy.spendPercent)}`,
+      left, 994 + extraSpend, 29, muted)
   }
 
-  // ── 制式分布 ──
-  ctx.font = `600 24px ${FONT}`
-  ctx.fillStyle = FG
-  ctx.fillText('制式分布', MARGIN, fmtY)
-  let by = fmtY + 14
-  const maxFmt = Math.max(...formats.map(f => f.value), 1)
-  const barX = MARGIN + 170
-  const barMaxW = RIGHT - barX - 60
-  for (const f of formats) {
-    by += 34
-    ctx.font = `400 19px ${FONT}`
-    ctx.fillStyle = MUTED
-    ctx.textAlign = 'right'
-    ctx.fillText(f.name, MARGIN + 160, by + 16)
-    ctx.textAlign = 'left'
-    ctx.fillStyle = brandColor(f.name)
-    const bw = Math.max(6, Math.round((f.value / maxFmt) * barMaxW))
-    ctx.beginPath()
-    ctx.roundRect(barX, by, bw, 22, 4)
-    ctx.fill()
-    ctx.fillStyle = FG
-    ctx.font = `500 18px ${FONT}`
-    ctx.fillText(String(f.value), barX + bw + 10, by + 17)
-  }
+  heading('逐月观影', monthY, '场次')
+  const highest = Math.max(1, ...months.map(m => m.场次))
+  months.forEach((m, i) => {
+    const x = left + (i + 0.5) * (inner / 12)
+    const h = 230 * m.场次 / highest
+    const y = monthY + 324
+    box(x - 26, y - Math.max(h, 5), 52, Math.max(h, 5), m.场次 ? accent : surface, 9)
+    if (m.场次) text(String(m.场次), x, y - h - 18, 30, fg, 600, 82, 'center')
+    text(m.month, x, y + 50, 26, muted, 500, 80, 'center')
+  })
 
-  // ── 观影日历热力 ──
-  ctx.font = `600 24px ${FONT}`
-  ctx.fillStyle = FG
-  ctx.fillText('观影日历', MARGIN, heatY)
+  heading('制式分布', formatY, '场次  /  占比')
+  const max = formats[0].value
+  formats.forEach((f, i) => {
+    const y = formatY + 83 + i * 70
+    text(f.name, left, y, 30, fg, 550, 290)
+    box(386, y - 23, 535, 24, surface, 6)
+    box(386, y - 23, Math.max(8, f.value / max * 535), 24, paperTint(f.name, tone), 6)
+    text(`${f.value}   /   ${Math.round(f.share * 100)}%`, right, y, 28, fg, 600, 192, 'right')
+  })
+
+  heading('观影日历', calendarY, `${heat.size} 个观影日`)
   for (let month = 1; month <= 12; month++) {
-    const rowY = heatY + 24 + (month - 1) * (CELL + GAP)
-    ctx.font = `400 14px ${FONT}`
-    ctx.fillStyle = MUTED
-    ctx.fillText(`${month}月`, MARGIN, rowY + CELL - 3)
-    const dim = new Date(year, month, 0).getDate()
-    for (let day = 1; day <= dim; day++) {
-      const c = heat.get(`${month}-${day}`) ?? 0
-      ctx.fillStyle = c ? `rgba(245,158,11,${c >= 3 ? 1 : c === 2 ? 0.7 : 0.4})` : 'rgba(168,162,158,0.16)'
-      ctx.beginPath()
-      ctx.roundRect(MARGIN + 52 + (day - 1) * (CELL + GAP), rowY, CELL, CELL, 3)
-      ctx.fill()
+    const y = calendarY + 60 + (month - 1) * 38
+    text(String(month) + '月', left, y + 24, 25, muted)
+    for (let day = 1; day <= new Date(year, month, 0).getDate(); day++) {
+      const count = heat.get(`${month}-${day}`) ?? 0
+      const x = left + 75 + (day - 1) * 31.8
+      box(x, y, 26, 27, count ? accent : surface, 5)
+      if (count > 1) text(String(count), x + 13, y + 21, 20, bg, 700, 25, 'center')
     }
   }
 
-  // ── 常去影院 / 二刷影片 双栏 ──
-  const colRight = MARGIN + (RIGHT - MARGIN) / 2 + 20
-  ctx.font = `600 24px ${FONT}`
-  ctx.fillStyle = FG
-  ctx.fillText('常去影院', MARGIN, colsY)
-  let yL = colsY
-  ctx.font = `400 19px ${FONT}`
-  for (const c of cinemas) {
-    yL += 40
-    ctx.fillStyle = FG
-    ctx.fillText(ellipsis(ctx, c.full, 330), MARGIN, yL)
-    ctx.fillStyle = AMBER
-    ctx.textAlign = 'right'
-    ctx.fillText(`${c.value} 场`, colRight - 40, yL)
-    ctx.textAlign = 'left'
-  }
-  if (rewatched.length > 0) {
-    ctx.font = `600 24px ${FONT}`
-    ctx.fillStyle = FG
-    ctx.fillText('二刷影片', colRight, colsY)
-    let yR = colsY
-    ctx.font = `400 19px ${FONT}`
-    for (const r of rewatched) {
-      yR += 40
-      ctx.fillStyle = FG
-      ctx.fillText(ellipsis(ctx, r.name, 330), colRight, yR)
-      ctx.fillStyle = AMBER
-      ctx.textAlign = 'right'
-      ctx.fillText(`×${r.value}`, RIGHT, yR)
-      ctx.textAlign = 'left'
-    }
-  }
-
-  // ── 海报条 ──
-  if (posterY > 0) {
-    ctx.font = `600 24px ${FONT}`
-    ctx.fillStyle = FG
-    ctx.fillText('这一年看过的', MARGIN, posterY)
-    const imgs = await Promise.all(posterFilms.map(f => loadImage(f.poster)))
-    imgs.forEach((img, i) => {
-      if (img) drawCoverImage(ctx, img, MARGIN + i * 110, posterY + 24, 96, 144, 8)
+  function rank(title: string, rows: { name: string; value: number }[], x: number, w: number, marks?: (HTMLImageElement | null)[]) {
+    if (!rows.length) return
+    text(title, x, rankY, 43, fg, 700)
+    rows.forEach((r, i) => {
+      const y = rankY + 84 + i * 68
+      const logo = marks?.[i]
+      if (logo) drawChain(ctx, logo, x, y - 33, 44)
+      const offset = logo ? 56 : 0
+      text(r.name, x + offset, y, 30, fg, 500, w - 96 - offset)
+      text(r.value + ' 场', x + w, y, 29, accent, 650, 93, 'right')
     })
   }
-
-  // ── 底部 ──
-  dashedHLine(ctx, MARGIN, footerLineY, RIGHT)
-  drawBarcode(ctx, year, MARGIN, footerLineY + 24, 200, 40)
-  ctx.font = `500 18px ${FONT}`
-  ctx.fillStyle = MUTED
-  ctx.fillText(`NO.${year}`, MARGIN + 220, footerLineY + 52)
-  ctx.textAlign = 'right'
-  ctx.fillText('beetya.ng/movie · 每一次影院之旅', RIGHT, footerLineY + 52)
-  ctx.textAlign = 'left'
-
-  return canvas.toDataURL('image/png')
+  const half = (inner - 64) / 2
+  rank('常去影院', cinemas, left, rewatches.length ? half : inner, logos)
+  rank('重看影片', rewatches, cinemas.length ? right - half : left, cinemas.length ? half : inner)
+  if (imgs.length) {
+    heading('银幕记忆', postersY, '')
+    imgs.forEach((img, i) => drawCoverImage(ctx, img, left + (i % 4) * 270, postersY + 54 + Math.floor(i / 4) * 450, 246, 369, 15))
+  }
+  dashedHLine(ctx, left, footer, right)
+  ctx.fillStyle = fg
+  drawBarcode(ctx, year, left, footer + 58, 340, 70)
+  text(`影见  /  ${year}`, right, footer + 106, 32, muted, 600, 500, 'right')
+  return png(canvas)
 }

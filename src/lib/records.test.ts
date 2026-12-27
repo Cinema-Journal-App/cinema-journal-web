@@ -42,6 +42,11 @@ describe('sanitizeRecord', () => {
     expect(r.price).toBeNull()
     expect(r.currency).toBe('CNY')
   })
+  it('接受输入法小数点、全角数字和千位分隔，区分免费和未知', () => {
+    for (const [price, expected] of [['￥ ４５。５', 45.5], ['１２，５０', 12.5], ['1,800', 1800], ['0', 0], ['¥', null], ['', null]]) {
+      expect(sanitizeRecord({ title: '电影', price })!.price).toBe(expected)
+    }
+  })
   it('空字符串备注 / 特效厅归一为 null', () => {
     const r = sanitizeRecord({ title: 'a', note: '  ', special: '' })!
     expect(r.note).toBeNull()

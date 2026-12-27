@@ -1,117 +1,188 @@
-/**
- * 票根风分享卡片：canvas 绘制 1200×630 PNG。
- * 深色票根 + 琥珀色品牌元素，左侧电影海报（TMDB 缓存，CORS 安全），
- * 右侧票根信息：片名 / 制式角标 / 日期 / 影院 / 影厅座位 / 票价 / 条码编号。
- */
-import type { MovieRecord } from '@/types/movie'
-import { formatCategory, brandColor, formatPrice } from '@/types/movie'
+import { formatCategory, formatPrice, isUnknownCinema, type MovieRecord } from '@/types/movie'
+import { comparableName } from './brands'
+import { sequence, fullDate } from './library'
+import { posterUrl } from './tmdb'
 import {
-  AMBER, BG, FG, MUTED, FONT,
-  roundedRect, dashedVLine, dashedHLine, pill, drawBarcode, ticketNumber, drawLetterSpaced, loadImage, drawCoverImage, ellipsis,
-} from '@/lib/canvasKit'
+  FONT, paper, type Paper, dashedVLine, dashedHLine, paperTint, chainImage, drawChain, drawBarcode, ticketNumber,
+  drawLetterSpaced, loadImage, drawCoverImage, ellipsis, png, roundedRect, textLines,
+} from './canvasKit'
 
-const W = 1200
-const H = 630
+const width = 1200
+const margin = 72
+const right = width - margin
+const inner = right - margin
 
-export async function renderTicketCard(record: MovieRecord, posterPath?: string | null): Promise<string> {
+export async function renderTicketCard(record: MovieRecord, records: MovieRecord[], posterPath: string | null, tone: Paper, vertical: boolean) {
+  const { bg, fg, muted, accent, surface } = paper[tone]
   const canvas = document.createElement('canvas')
-  canvas.width = W
-  canvas.height = H
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('canvas 不可用')
-
-  ctx.fillStyle = BG
-  ctx.fillRect(0, 0, W, H)
-
-  // 海报（失败则跳过，无占位块）
-  let contentX = 64
-  if (posterPath) {
-    const img = await loadImage(`https://image.tmdb.org/t/p/w342${posterPath}`)
-    if (img) {
-      const pw = 280
-      const ph = 420
-      const px = 56
-      const py = 105
-      drawCoverImage(ctx, img, px, py, pw, ph, 14)
-      ctx.strokeStyle = 'rgba(245,158,11,0.35)'
-      ctx.lineWidth = 2
-      roundedRect(ctx, px, py, pw, ph, 14)
-      ctx.stroke()
-      dashedVLine(ctx, 386, 40, H - 40)
-      contentX = 436
-    }
-  }
-  const rightEdge = W - 64
-
-  // 顶部品牌行
-  ctx.fillStyle = AMBER
-  ctx.font = `500 20px ${FONT}`
-  ctx.textBaseline = 'alphabetic'
-  drawLetterSpaced(ctx, '观影数据库 · MOVIE TRACKER', contentX, 78, 4)
-
-  // 片名（最多两行，超长缩字号 + 省略）
-  const cat = formatCategory(record)
-  ctx.fillStyle = FG
-  const titleLines = fitTitle(ctx, record.title, rightEdge - contentX)
-  let y = 150
-  for (const l of titleLines) {
-    ctx.font = `700 ${titleLines.length > 1 ? 46 : 58}px ${FONT}`
-    ctx.fillText(l, contentX, y)
-    y += titleLines.length > 1 ? 60 : 0
-  }
-  if (titleLines.length === 1) y += 8
-
-  // 制式 / 特效厅角标
-  y += 34
-  let pillX = contentX
-  pillX = pill(ctx, pillX, y, cat, brandColor(cat)) + 14
-  if (record.special) pill(ctx, pillX, y, record.special, AMBER)
-
-  // 信息行
-  const rows: [string, string][] = [
-    ['日期', record.date],
-    ['影院', record.cinema || '—'],
-    ['影厅', [record.hall, record.seat].filter(Boolean).join(' · ') || '—'],
-    ['票价', record.price !== null ? formatPrice(record.price, record.currency) : '—'],
-  ]
-  y = 330
-  for (const [label, value] of rows) {
-    ctx.font = `400 22px ${FONT}`
-    ctx.fillStyle = MUTED
-    ctx.fillText(label, contentX, y)
-    ctx.font = `500 26px ${FONT}`
-    ctx.fillStyle = FG
-    ctx.fillText(ellipsis(ctx, value, rightEdge - contentX - 90), contentX + 90, y)
-    y += 48
-  }
-
-  // 底部：条码 + 编号 + 备注
-  dashedHLine(ctx, contentX, 530, rightEdge)
+  canvas.width = width
+  const ctx = canvas.getContext('2d')!
+  const path = posterUrl(posterPath, 'w500')
+  const [poster, logo] = await Promise.all([path ? loadImage(path) : null, chainImage(record.cinema, record.date)])
+  const { ordinal, year, yearOrdinal } = sequence(records, record)
   const no = ticketNumber(record.id)
-  drawBarcode(ctx, no, contentX, 552, 220, 44)
-  ctx.font = `500 20px ${FONT}`
-  ctx.fillStyle = MUTED
-  ctx.fillText(`NO.${String(no).padStart(8, '0')}`, contentX + 240, 584)
-  if (record.note) {
-    ctx.textAlign = 'right'
-    ctx.fillStyle = AMBER
-    ctx.font = `400 20px ${FONT}`
-    ctx.fillText(ellipsis(ctx, record.note, 400), rightEdge, 584)
+  const number = 'NO. ' + String(no).padStart(8, '0')
+  const date = fullDate(record.date)
+  const cinema = [record.region, !isUnknownCinema(record.cinema) && record.cinema].filter(Boolean).join(' · ') || '影院未记'
+  const price = formatPrice(record.price, record.currency)
+  const visit = `累计第 ${ordinal} 场   ·   ${year} 年第 ${yearOrdinal} 场`
+  const note = record.note?.trim() || ''
+  const font = (size: number, weight = 500) => { ctx.font = `${weight} ${size}px ${FONT}` }
+  function text(value: string, x: number, y: number, size: number, color = fg, weight = 500, maxWidth = inner, align: CanvasTextAlign = 'left') {
+    font(size, weight)
+    ctx.fillStyle = color
+    ctx.textAlign = align
+    ctx.fillText(ellipsis(ctx, value, maxWidth), x, y)
     ctx.textAlign = 'left'
   }
+  function brand(x: number, y: number, size: number) {
+    font(size, 650)
+    ctx.fillStyle = accent
+    drawLetterSpaced(ctx, '影见   CINEMA JOURNAL', x, y, size / 6)
+  }
+  function tags(x: number, y: number, size: number, limit: number) {
+    font(size, 600)
+    function pill(value: string, color: string) {
+      const label = ellipsis(ctx, value, limit - x - 1.8 * size)
+      const w = ctx.measureText(label).width + 1.8 * size
+      roundedRect(ctx, x, y - 1.35 * size, w, size * 2, size)
+      ctx.fillStyle = color + '22'
+      ctx.fill()
+      ctx.lineWidth = size * 0.07
+      ctx.strokeStyle = color + '66'
+      ctx.stroke()
+      ctx.fillStyle = color
+      ctx.fillText(label, x + 0.9 * size, y)
+      x += w + 0.6 * size
+    }
+    const category = formatCategory(record)
+    const special = record.special?.trim()
+    pill(category, paperTint(category, tone))
+    if (special && comparableName(special) !== comparableName(category)) pill(special, accent)
+  }
+  function background(height: number) {
+    canvas.height = height
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, width, height)
+    ctx.fillStyle = accent
+    ctx.fillRect(0, 0, width, 14)
+  }
+  if (!vertical) {
+    background(630)
+    let x = margin
+    if (poster) {
+      drawCoverImage(ctx, poster, 56, 75, 320, 480, 16)
+      dashedVLine(ctx, 425, 40, 590)
+      x = 474
+    }
+    const room = right - x
+    brand(x, 80, 21)
+    text(number, right, 80, 21, muted, 600, 220, 'right')
+    font(58, 750)
+    const long = ctx.measureText(record.title).width > room
+    font(long ? 44 : 58, 750)
+    const lines = textLines(ctx, record.title, room)
+    text(lines[0], x, long ? 145 : 165, long ? 44 : 58, fg, 750, room)
+    if (long) text(lines.slice(1).join(''), x, 199, 44, fg, 750, room)
+    tags(x, 250, 22, right)
+    text(price, right, 315, 32, accent, 650, room * 0.4, 'right')
+    text(date, x, 315, 34, fg, 650, room * 0.6)
+    text(cinema, x, 365, 27, fg, 600, room)
+    text([record.hall, record.seat].filter(Boolean).join('   ·   ') || '—', x, 407, 25, muted, 500, room)
+    if (note) text(note.replace(/\s+/g, ' '), x, 465, 23, fg, 400, room)
+    dashedHLine(ctx, x, 500, right)
+    ctx.fillStyle = fg
+    drawBarcode(ctx, no, x, 535, 226, 46)
+    text(visit, right, 567, 22, muted, 500, room - 245, 'right')
+    return png(canvas)
+  }
 
-  return canvas.toDataURL('image/png')
-}
+  font(36, 400)
+  const notes = note ? textLines(ctx, note, inner - 80) : []
+  font(64, 750)
+  const title = textLines(ctx, record.title, inner)
+  font(40, 600)
+  const offset = logo ? 84 : 0
+  const cinemas = textLines(ctx, cinema, inner - offset)
+  const extra = (title.length - 1) * 80 + (cinemas.length - 1) * 56 + Math.max(0, notes.length - 3) * 58
+  const height = 2238 + extra
+  background(height)
+  brand(margin, 110, 34)
+  text(number, right, 110, 32, muted, 550, 380, 'right')
 
-/** 片名排版：一行放下用大字；两行用中字；再长截断 */
-function fitTitle(ctx: CanvasRenderingContext2D, title: string, maxW: number): string[] {
-  ctx.font = `700 58px ${FONT}`
-  if (ctx.measureText(title).width <= maxW) return [title]
-  ctx.font = `700 46px ${FONT}`
-  if (ctx.measureText(title).width <= maxW) return [title]
-  let split = Math.ceil(title.length / 2)
-  while (split > 1 && ctx.measureText(title.slice(0, split)).width > maxW) split--
-  const l1 = title.slice(0, split)
-  const l2 = ellipsis(ctx, title.slice(split), maxW)
-  return [l1, l2]
+  // 海报区以整幅画面作衬底，居中的海报保留完整画幅。
+  ctx.save()
+  roundedRect(ctx, margin, 168, inner, 800, 28)
+  ctx.clip()
+  if (poster) {
+    ctx.filter = 'blur(28px)'
+    drawCoverImage(ctx, poster, margin - 48, 120, inner + 96, 896, 0)
+    ctx.filter = 'none'
+    ctx.fillStyle = 'rgba(10,12,18,.48)'
+    ctx.fillRect(margin, 168, inner, 800)
+    drawCoverImage(ctx, poster, 350, 193, 500, 750, 10)
+  } else {
+    const sky = ctx.createLinearGradient(0, 168, inner, 968)
+    sky.addColorStop(0, '#162839')
+    sky.addColorStop(0.64, '#426a76')
+    sky.addColorStop(1, '#edb079')
+    ctx.fillStyle = sky
+    ctx.fillRect(margin, 168, inner, 800)
+    ctx.beginPath()
+    ctx.arc(810, 470, 197, 0, Math.PI * 2)
+    ctx.fillStyle = '#ffd19a'
+    ctx.fill()
+    for (const [x, y, shade] of [[1000, 416, '#2e525d'], [320, 544, '#213d4a'], [910, 676, '#182934']] as const) {
+      ctx.beginPath()
+      ctx.moveTo(x - 960, 1000)
+      ctx.lineTo(x, y)
+      ctx.lineTo(x + 1100, 1000)
+      ctx.fillStyle = shade
+      ctx.fill()
+    }
+    font(28, 600)
+    ctx.fillStyle = '#f6d9ad'
+    drawLetterSpaced(ctx, 'ADMIT ONE', 142, 272, 7)
+    text(String(year), 135, 850, 176, '#fbecd2', 700)
+    text('第 ' + yearOrdinal + ' 场', 1050, 848, 45, '#fbecd2', 600, 400, 'right')
+  }
+  ctx.restore()
+
+  let y = 1078
+  for (const part of title) {
+    text(part, margin, y, 64, fg, 750)
+    y += 80
+  }
+  tags(margin, y, 32, right - 335)
+  text(price, right, y, 42, accent, 700, 320, 'right')
+  dashedHLine(ctx, margin, y + 52, right)
+  y += 127
+  for (const [label, x] of [['观影日期', margin], ['影厅', 492], ['座位', 827]] as const) {
+    text(label, x, y, 29, muted)
+  }
+  text(date, margin, y + 64, 44, fg, 650, 405)
+  text(record.hall || '—', 492, y + 64, 40, fg, 600, 308)
+  text(record.seat || '—', 827, y + 64, 40, fg, 600, 304)
+  y += 144
+  text('影院', margin, y, 29, muted)
+  if (logo) drawChain(ctx, logo, margin, y + 10, 64)
+  for (const part of cinemas) {
+    y += 56
+    text(part, margin + offset, y, 40, fg, 600, inner - offset)
+  }
+  y += 55
+  ctx.fillStyle = surface
+  roundedRect(ctx, margin, y, inner, height - 392 - y, 24)
+  ctx.fill()
+  text(note ? '观影随笔' : '观影足迹', margin + 40, y + 64, 29, muted)
+  if (note) notes.forEach((line, i) => text(line, margin + 40, y + 137 + i * 58, 36, fg, 400, inner - 80))
+  else {
+    text(visit, margin + 40, y + 181, 44, fg, 650, inner - 80)
+  }
+  dashedHLine(ctx, margin, height - 336, right)
+  text(note ? visit : '影见 · 电影票根', margin, height - 247, 34, muted)
+  text('ADMIT ONE', right, height - 247, 32, accent, 650, 290, 'right')
+  ctx.fillStyle = fg
+  drawBarcode(ctx, no, margin, height - 180, inner, 100)
+  return png(canvas)
 }

@@ -61,6 +61,15 @@ export function currencySymbol(code: string | null | undefined): string {
   return CURRENCY_SYMBOLS[code || 'CNY'] ?? `${code} `
 }
 
+/** 中文输入法的句号、逗号也可作小数点，保留日元与韩元常用的千位分隔。 */
+export function parsePrice(text: string) {
+  const value = text.normalize('NFKC').trim().replace(/^¥\s*/, '').replaceAll('。', '.')
+  const amount = /^\d{1,3}(,\d{3})+(\.\d+)?$/.test(value) ? value.replaceAll(',', '') : value.replace(',', '.')
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(amount)) return null
+  const n = Number(amount)
+  return Number.isFinite(n) ? n : null
+}
+
 /** 票价显示：¥45 / HK$60 / US$12.5 */
 export function formatPrice(price: number | null | undefined, currency?: string | null): string {
   if (price === null || price === undefined) return '—'
@@ -105,13 +114,15 @@ export function learnRegionMap(records: MovieRecord[]): Map<string, string> {
   return map
 }
 
-/** 数据中出现过的地区列表，按记录数降序 */
-export function listRegions(records: MovieRecord[]): string[] {
+/** 使用频率相同时沿用首次出现的顺序。 */
+export function rankedValues(values: string[]): string[] {
   const count = new Map<string, number>()
-  for (const r of records) {
-    if (r.region) count.set(r.region, (count.get(r.region) ?? 0) + 1)
-  }
+  for (const value of values) if (value) count.set(value, (count.get(value) ?? 0) + 1)
   return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([name]) => name)
+}
+
+export function listRegions(records: MovieRecord[]) {
+  return rankedValues(records.map(r => r.region))
 }
 
 /** 格式（影片拷贝版本）可选列表，也可手动输入其他值 */

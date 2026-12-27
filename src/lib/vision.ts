@@ -1,5 +1,6 @@
 import type { MovieDraft } from '@/types/movie'
-import { CURRENCIES, FORMAT_OPTIONS, SPECIAL_HALL_OPTIONS } from '@/types/movie'
+import { CURRENCIES, FORMAT_OPTIONS, SPECIAL_HALL_OPTIONS, normalizeDate, parsePrice } from '@/types/movie'
+import { dateValue, type TicketRead } from './ticketDraft'
 
 export interface VisionProvider {
   id: string
@@ -109,29 +110,29 @@ export function modelChoices(ids: string[], recommended: string[]) {
     .sort((a, b) => priority(a) - priority(b) || a.localeCompare(b, 'en', { numeric: true }))
 }
 
-/** 读取图片文件并压缩为 JPEG dataURL（最长边 1600px） */
-export function fileToDataUrl(file: File | Blob, maskCodes = false): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    const url = URL.createObjectURL(file)
-    img.onload = () => {
-      URL.revokeObjectURL(url)
-      const scale = Math.min(1, 1600 / Math.max(img.width, img.height))
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.round(img.width * scale)
-      canvas.height = Math.round(img.height * scale)
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return reject(new Error('canvas 不可用'))
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-      const encode = () => canvas.toDataURL('image/jpeg', 0.92)
-      if (!maskCodes) return resolve(encode())
-      import('./maskCodes').then(({ maskTicketCodes }) => maskTicketCodes(ctx))
-        .then(() => resolve(encode()))
-        .catch(() => reject(new Error('票码遮挡失败，未上传截图，请重试或使用本地 OCR')))
-    }
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片读取失败')) }
-    img.src = url
-  })
+/** 副本用于遮码和识别，留档始终使用传入的原图。 */
+export async function ticketImage(file: Blob, cloud: boolean) {
+  const img = new Image()
+  img.src = URL.createObjectURL(file)
+  try { await img.decode() }
+  catch { throw new Error('图片读取失败') }
+  finally { URL.revokeObjectURL(img.src) }
+
+  const scale = Math.min(1, 1600 / img.width, (cloud ? 1600 : 4800) / img.height)
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(img.width * scale)
+  canvas.height = Math.round(img.height * scale)
+  const ctx = canvas.getContext('2d')!
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+  try {
+    const { maskTicketCodes } = await import('./maskCodes')
+    await maskTicketCodes(ctx, cloud)
+  } catch {
+    if (cloud) throw new Error('票码遮挡失败，未上传截图')
+  }
+  return canvas
 }
 
 const PROMPT = `这是一张电影取票/购票页面的截图（可能来自淘票票、猫眼、影院小程序或取票机照片）。请提取观影信息，严格只输出 JSON，不要输出任何其他文字：
@@ -140,7 +141,8 @@ const PROMPT = `这是一张电影取票/购票页面的截图（可能来自淘
   "title": "影片名（字符串）",
   "date": "放映日期，格式 YYYY.MM.DD（月日不足两位补零），如 2026.03.15（字符串）",
   "format": "影片拷贝版本，优先从这些值中选：${FORMAT_OPTIONS.join('、')}（字符串）",
-  "city": "影院所在城市，无法确定填空字符串",
+  "city": "影院所在城市，不带「市」字，无法确定填空字符串",
+  "uncertain": "没把握的字段名数组，如 [\\"date\\", \\"price\\"]，都有把握填 []",
   "cinema": "影院全称，含分店名（字符串）",
   "hall": "影厅名称（字符串）",
   "seat": "座位，如 5排13座；多张票用空格分隔（字符串）",
@@ -156,7 +158,7 @@ const PROMPT = `这是一张电影取票/购票页面的截图（可能来自淘
 - 无法确定的字段：字符串填 ""，price/note/special 填 null`
 
 /** 调用所选视觉模型，从截图提取观影信息 */
-export async function extractFromImage(dataUrl: string): Promise<Partial<MovieDraft>> {
+export async function extractFromImage(dataUrl: string, signal?: AbortSignal): Promise<TicketRead> {
   const provider = getProvider()
   const apiKey = getApiKey(provider)
   if (!apiKey) throw new Error('NO_API_KEY')
@@ -165,7 +167,7 @@ export async function extractFromImage(dataUrl: string): Promise<Partial<MovieDr
   const model = getModel(provider)
   if (!model) throw new Error('请在设置中填写视觉模型 ID')
   const locked = /thinking|reasoner|k2\.\d|k3|\bo[134](-|$)|gpt-[56]/i.test(model)
-  const request = (temperature: number) => send(provider, apiKey, model, dataUrl, temperature)
+  const request = (temperature: number) => send(provider, apiKey, model, dataUrl, temperature, signal)
   let res = await request(locked ? 1 : 0.1)
   if (res.status === 400 && !locked) {
     const text = await res.clone().text().catch(() => '')
@@ -191,8 +193,9 @@ function throwHttpError(status: number, text: string): never {
   throw new Error(`识别请求失败（${status}）${text.slice(0, 120)}`)
 }
 
-function send(provider: VisionProvider, apiKey: string, model: string, dataUrl: string, temperature: number) {
+function send(provider: VisionProvider, apiKey: string, model: string, dataUrl: string, temperature: number, signal?: AbortSignal) {
   return fetch(`${provider.baseUrl}/chat/completions`, {
+    signal,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -214,7 +217,7 @@ function send(provider: VisionProvider, apiKey: string, model: string, dataUrl: 
   })
 }
 
-function parseExtraction(content: string): Partial<MovieDraft> {
+function parseExtraction(content: string): TicketRead {
   const cleaned = content.replace(/```(?:json)?/gi, '').trim()
   const start = cleaned.indexOf('{')
   const end = cleaned.lastIndexOf('}')
@@ -226,13 +229,16 @@ function parseExtraction(content: string): Partial<MovieDraft> {
     throw new Error('结果解析失败，请重试')
   }
   const str = (k: string) => (typeof obj[k] === 'string' ? (obj[k] as string).trim() : '')
-  const price = typeof obj.price === 'number' && Number.isFinite(obj.price) ? obj.price : null
+  const number = typeof obj.price === 'number' ? obj.price
+    : parsePrice(str('price').normalize('NFKC').match(/-?\d+(?:[.,。]\d+)*/)?.[0] ?? '')
+  const price = number !== null && Number.isFinite(number) && number >= 0 ? number : null
   const cur = str('currency').toUpperCase()
-  return {
+  const date = normalizeDate(str('date').replace(/[-/年月]/g, '.').replace(/日$/, ''))
+  const draft: MovieDraft = {
     title: str('title'),
-    date: str('date'),
-    format: str('format') || '2D',
-    region: str('city'),
+    date: dateValue(date) ? date : '',
+    format: str('format'),
+    region: str('city').replace(/市$/, ''),
     cinema: str('cinema'),
     hall: str('hall'),
     seat: str('seat'),
@@ -241,4 +247,10 @@ function parseExtraction(content: string): Partial<MovieDraft> {
     note: str('note') || null,
     special: str('special') || null,
   }
+  const uncertain = Array.isArray(obj.uncertain) ? obj.uncertain
+    .map(k => String(k).trim().toLowerCase().replace(/^city$/, 'region'))
+    .filter((key): key is keyof MovieDraft => Object.hasOwn(draft, key)) : []
+  // 云端的 2D 可能是默认值，只有在本机读到明确标注时才替换手选制式。
+  if (draft.format === '2D' && !uncertain.includes('format')) uncertain.push('format')
+  return { ...draft, uncertain }
 }
