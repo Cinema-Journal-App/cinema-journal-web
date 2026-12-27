@@ -213,11 +213,11 @@ export default function SettingsDialog({ films, open, onOpenChange, sync, syncin
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby={undefined} className="max-h-[85vh] grid-cols-[minmax(0,1fr)] overflow-y-auto border-border bg-background text-foreground sm:max-w-md">
-        <DialogHeader>
+      <DialogContent aria-describedby={undefined} className="flex max-h-[85dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
+        <DialogHeader className="shrink-0 border-b p-4 sm:px-6">
           <DialogTitle>设置</DialogTitle>
         </DialogHeader>
-        <div className="space-y-4 py-2">
+        <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-4 [scrollbar-color:hsl(var(--muted-foreground)/0.5)_transparent] [scrollbar-width:thin] sm:px-6">
           <div>
             <Label className="mb-2 block text-xs text-muted-foreground">识别方式</Label>
             <RadioGroup value={mode} onValueChange={v => setMode(v as OcrMode)} className="space-y-2">
@@ -274,79 +274,79 @@ export default function SettingsDialog({ films, open, onOpenChange, sync, syncin
               </div>
             </>
           )}
-        </div>
 
-        <PhotoUsage />
-        <div className="border-t border-border pt-4">
-          <Label className="mb-1.5 block text-xs text-muted-foreground">TMDB API Key（海报与影片资料，可选）</Label>
-          <Input
-            type="password"
-            className={inputCls}
-            value={tmdbKey}
-            onChange={e => setTmdbDraft(e.target.value === savedTmdb ? null : e.target.value)}
-            placeholder="32 位 v3 API Key"
+          <PhotoUsage />
+          <div className="border-t border-border pt-4">
+            <Label className="mb-1.5 block text-xs text-muted-foreground">TMDB API Key（海报与影片资料，可选）</Label>
+            <Input
+              type="password"
+              className={inputCls}
+              value={tmdbKey}
+              onChange={e => setTmdbDraft(e.target.value === savedTmdb ? null : e.target.value)}
+              placeholder="32 位 v3 API Key"
+            />
+            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+              匹配海报、演职员和剧情简介。可在 themoviedb.org 的「设置 → API」申请 Developer Key。默认保存在{localPlace()}，可选择通过 WebDAV 加密同步。完整备份含明文 TMDB 和 OMDb Key。
+            </p>
+            <KeyCheck service="TMDB" apiKey={tmdbKey} />
+            {open && films.size > 0 && <PosterStatus films={films} canMatch={!!savedTmdb && tmdbKey === savedTmdb} />}
+          </div>
+          <div className="border-t border-border pt-4">
+            <Label htmlFor="omdb-key" className="mb-1.5 block text-xs text-muted-foreground">OMDb API Key（评分，可选）</Label>
+            <Input id="omdb-key" type="password" className={inputCls} value={omdbKey}
+              onChange={e => setOmdbDraft(e.target.value === savedOmdb ? null : e.target.value)} placeholder="OMDb API Key" />
+            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">详情和放映页可查看 TMDB 评分。同时配置 <a className="underline" href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noreferrer">OMDb</a> 后可显示 IMDb、烂番茄和 Metacritic 评分。</p>
+            <KeyCheck service="OMDb" apiKey={omdbKey} />
+          </div>
+          <SyncSettings
+            config={syncDraft}
+            onChange={patch => setSyncDraft(prev => ({ ...prev, ...patch }))}
+            onSyncNow={handleSyncNow}
+            syncing={syncing}
           />
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-            匹配海报、演职员和剧情简介。可在 themoviedb.org 的「设置 → API」申请 Developer Key。默认保存在{localPlace()}，可选择通过 WebDAV 加密同步。完整备份含明文 TMDB 和 OMDb Key。
-          </p>
-          <KeyCheck service="TMDB" apiKey={tmdbKey} />
-          {open && films.size > 0 && <PosterStatus films={films} canMatch={!!savedTmdb && tmdbKey === savedTmdb} />}
-        </div>
-        <div className="border-t border-border pt-4">
-          <Label htmlFor="omdb-key" className="mb-1.5 block text-xs text-muted-foreground">OMDb API Key（评分，可选）</Label>
-          <Input id="omdb-key" type="password" className={inputCls} value={omdbKey}
-            onChange={e => setOmdbDraft(e.target.value === savedOmdb ? null : e.target.value)} placeholder="OMDb API Key" />
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">详情和放映页可查看 TMDB 评分。同时配置 <a className="underline" href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noreferrer">OMDb</a> 后可显示 IMDb、烂番茄和 Metacritic 评分。</p>
-          <KeyCheck service="OMDb" apiKey={omdbKey} />
-        </div>
-        <SyncSettings
-          config={syncDraft}
-          onChange={patch => setSyncDraft(prev => ({ ...prev, ...patch }))}
-          onSyncNow={handleSyncNow}
-          syncing={syncing}
-        />
-        <div className="border-t border-border pt-4">
-          <Label className="mb-2 block text-xs text-muted-foreground">外观</Label>
-          <div className="grid grid-cols-3 gap-2">
-            {([['dark', '深色'], ['light', '浅色'], ['system', '跟随系统']] as [ThemePref, string][]).map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => setPreference(v)}
-                className={`rounded-lg border px-2 py-2 text-sm transition-colors ${
-                  preference === v
-                    ? 'border-amber-500/60 bg-amber-400/10 text-foreground'
-                    : 'border-border text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="border-t border-border pt-4">
+            <Label className="mb-2 block text-xs text-muted-foreground">外观</Label>
+            <div className="grid grid-cols-3 gap-2">
+              {([['dark', '深色'], ['light', '浅色'], ['system', '跟随系统']] as [ThemePref, string][]).map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setPreference(v)}
+                  className={`rounded-lg border px-2 py-2 text-sm transition-colors ${
+                    preference === v
+                      ? 'border-amber-500/60 bg-amber-400/10 text-foreground'
+                      : 'border-border text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+              跟随系统：浅色/深色随系统外观自动切换，立即生效。
+            </p>
           </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-            跟随系统：浅色/深色随系统外观自动切换，立即生效。
-          </p>
-        </div>
-        <div className="border-t border-border pt-4">
-          <Label className="mb-1.5 block text-xs text-muted-foreground">设置备份</Label>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm"
-              className="border-input bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
-              onClick={exportSettings}>
-              <Download className="mr-1.5 h-3.5 w-3.5" />导出设置
-            </Button>
-            <Button variant="outline" size="sm"
-              className="border-input bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
-              onClick={() => settingsFileRef.current?.click()}>
-              <Upload className="mr-1.5 h-3.5 w-3.5" />导入设置
-            </Button>
-            <input ref={settingsFileRef} type="file" accept="application/json" className="hidden" onChange={handleImportSettings} />
+          <div className="border-t border-border pt-4">
+            <Label className="mb-1.5 block text-xs text-muted-foreground">设置备份</Label>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm"
+                className="border-input bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
+                onClick={exportSettings}>
+                <Download className="mr-1.5 h-3.5 w-3.5" />导出设置
+              </Button>
+              <Button variant="outline" size="sm"
+                className="border-input bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
+                onClick={() => settingsFileRef.current?.click()}>
+                <Upload className="mr-1.5 h-3.5 w-3.5" />导入设置
+              </Button>
+              <input ref={settingsFileRef} type="file" accept="application/json" className="hidden" onChange={handleImportSettings} />
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+              导出已保存的识别设置、主题、海报匹配缓存和同步配置。文件含明文 API Key 和同步凭据，请妥善保管。
+            </p>
           </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-            导出已保存的识别设置、主题、海报匹配缓存和同步配置。文件含明文 API Key 和同步凭据，请妥善保管。
-          </p>
         </div>
-        <DialogFooter className="sticky bottom-0 -mx-6 -mb-6 border-t border-border bg-background px-6 pb-6 pt-3">
+        <DialogFooter className="grid shrink-0 grid-cols-2 border-t px-4 py-3 sm:flex sm:px-6">
           <Button variant="outline" className="border-input bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground" onClick={() => onOpenChange(false)}>取消</Button>
           <Button className="bg-amber-500 text-stone-950 hover:bg-amber-400" onClick={save}>保存</Button>
         </DialogFooter>
