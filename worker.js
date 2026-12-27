@@ -24,6 +24,10 @@ export default {
       return env.ASSETS.fetch(new Request(new URL('/' + policy[1], url.origin)))
     }
     const res = await env.ASSETS.fetch(new Request(url.toString(), request))
+    // 发布切换时，缺失的分包不能把 SPA 首页当作一年有效的脚本或样式缓存。
+    if (url.pathname.startsWith('/assets/') && res.headers.get('Content-Type')?.startsWith('text/html')) {
+      return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } })
+    }
     // Assets 对 .html 等路径会返回根相对跳转（如 /privacy），补回子路径前缀避免跳出 /movie
     const loc = res.headers.get('Location')
     if (res.status >= 300 && res.status < 400 && loc && loc.startsWith('/') && !loc.startsWith(base + '/')) {

@@ -217,7 +217,7 @@ export default function SettingsDialog({ films, open, onOpenChange, sync, syncin
         <DialogHeader className="shrink-0 border-b p-4 sm:px-6">
           <DialogTitle>设置</DialogTitle>
         </DialogHeader>
-        <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-4 [scrollbar-color:hsl(var(--muted-foreground)/0.5)_transparent] [scrollbar-width:thin] sm:px-6">
+        <div className="min-h-0 scroll-py-2 space-y-4 overflow-y-auto overscroll-contain p-4 [scrollbar-color:hsl(var(--muted-foreground)/0.5)_transparent] [scrollbar-width:thin] sm:px-6">
           <div>
             <Label className="mb-2 block text-xs text-muted-foreground">识别方式</Label>
             <RadioGroup value={mode} onValueChange={v => setMode(v as OcrMode)} className="space-y-2">

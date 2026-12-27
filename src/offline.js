@@ -4,9 +4,23 @@ const prefix = 'yingjian-app:' + home + ':'
 const version = prefix + build.entry
 const assets = new Set(build.files.map(path => new URL(path, home).href))
 
-self.addEventListener('install', event => {
-  event.waitUntil(caches.open(version).then(cache => cache.addAll([...assets])))
-})
+// 发布切换时首页和分包可能来自不同版本，SPA 还可能为缺失的分包返回 200 首页。
+async function installApp() {
+  const files = await Promise.all([...assets].map(async url => {
+    const response = await fetch(url, { cache: 'no-cache' })
+    if (!response.ok) throw new Error(`加载失败：${url}`)
+    if (url === home) {
+      if (!(await response.clone().text()).includes(build.entry)) throw new Error('首页与离线版本不匹配')
+    } else if (response.headers.get('Content-Type')?.startsWith('text/html')) {
+      throw new Error(`资源返回了 HTML：${url}`)
+    }
+    return { url, response }
+  }))
+  const cache = await caches.open(version)
+  await Promise.all(files.map(({ url, response }) => cache.put(url, response)))
+}
+
+self.addEventListener('install', event => event.waitUntil(installApp()))
 
 self.addEventListener('message', event => {
   if (event.data === 'activate') event.waitUntil(self.skipWaiting())
