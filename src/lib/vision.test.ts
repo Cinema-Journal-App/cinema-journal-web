@@ -19,6 +19,21 @@ beforeEach(() => {
 })
 
 describe('票根识别设置', () => {
+  it('云端只读到月日时按本机预售规则补年并标记核对', async () => {
+    storage.set('movie-db-apikey', 'test')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 30))
+    try {
+      const data = { date: '01.01', uncertain: ['seat'] }
+      request.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: JSON.stringify(data) } }] }))
+      expect(await extractFromImage('data:image/jpeg;base64,')).toMatchObject({
+        date: '2027.01.01', uncertain: ['seat', 'date'],
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('无效的放映日期留给本机补读，云端默认 2D 要核对', async () => {
     storage.set('movie-db-apikey', 'test')
     const data = { title: '晚风吹过', date: '2026.02.30', format: '2D' }

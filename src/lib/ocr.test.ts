@@ -82,6 +82,18 @@ describe('parseTicketText（本地 OCR 票面解析）', () => {
     expect(parseTicketText(ticketTextRows(lines), lines).date).toBe('2026.12.6')
   })
 
+  it('跨年预售按放映日推算，保留票面写明的年份', () => {
+    const read = (text: string, year = 2026) => parseTicketText(text, [], [], new Date(year, 11, 30))
+    expect(read('下单时间 2026-12-30\n放映日期 1月1日 周五 19:30'))
+      .toMatchObject({ date: '2027.1.1', uncertain: expect.arrayContaining(['date']) })
+    expect(read('放映日期 2026年1月1日').date).toBe('2026.1.1')
+    expect(read('3月2日').date).toBe('2027.3.2')
+    expect(read('3月3日').date).toBe('2026.3.3')
+    expect(read('2月29日', 2027).date).toBe('2028.2.29')
+    expect(read('2月29日', 2024).date).toBe('2024.2.29')
+    expect(read('2月29日').date).toBe('')
+  })
+
   it('票价优先级、服务费、冲突金额和八种币种', () => {
     for (const currency of CURRENCIES) {
       expect(parseTicketText('票价\n' + formatPrice(42, currency), [])).toMatchObject({ currency, price: 42 })

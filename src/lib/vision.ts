@@ -1,6 +1,6 @@
 import type { MovieDraft } from '@/types/movie'
 import { CURRENCIES, FORMAT_OPTIONS, SPECIAL_HALL_OPTIONS, normalizeDate, parsePrice } from '@/types/movie'
-import { dateValue, type TicketRead } from './ticketDraft'
+import { dateValue, inferTicketYear, type TicketRead } from './ticketDraft'
 
 export interface VisionProvider {
   id: string
@@ -139,7 +139,7 @@ const PROMPT = `这是一张电影取票/购票页面的截图（可能来自淘
 
 {
   "title": "影片名（字符串）",
-  "date": "放映日期，格式 YYYY.MM.DD（月日不足两位补零），如 2026.03.15（字符串）",
+  "date": "放映日期，印有年份填 YYYY.MM.DD，只有月日填 MM.DD，如 01.01（字符串）",
   "format": "影片拷贝版本，优先从这些值中选：${FORMAT_OPTIONS.join('、')}（字符串）",
   "city": "影院所在城市，不带「市」字，无法确定填空字符串",
   "uncertain": "没把握的字段名数组，如 [\\"date\\", \\"price\\"]，都有把握填 []",
@@ -153,7 +153,7 @@ const PROMPT = `这是一张电影取票/购票页面的截图（可能来自淘
 }
 
 注意：
-- date 是放映日期，不是购票日期；只有月日没有年份时，结合截图中的购票时间或当前年份推断
+- date 只抄放映日期。票面只有月日时填 MM.DD，不要补年份，也不要用下单或支付日期
 - format 注意区分新旧标注：票面写「杜比影院」也按新标注填「杜比视界 2D / 杜比视界 3D」
 - 无法确定的字段：字符串填 ""，price/note/special 填 null`
 
@@ -233,7 +233,11 @@ function parseExtraction(content: string): TicketRead {
     : parsePrice(str('price').normalize('NFKC').match(/-?\d+(?:[.,。]\d+)*/)?.[0] ?? '')
   const price = number !== null && Number.isFinite(number) && number >= 0 ? number : null
   const cur = str('currency').toUpperCase()
-  const date = normalizeDate(str('date').replace(/[-/年月]/g, '.').replace(/日$/, ''))
+  const rawDate = str('date').replace(/[-/年月]/g, '.').replace(/日$/, '')
+  const monthDay = /^(\d{1,2})\.(\d{1,2})$/.exec(rawDate)
+  const date = normalizeDate(monthDay
+    ? `${inferTicketYear(Number(monthDay[1]), Number(monthDay[2]), new Date())}.${rawDate}`
+    : rawDate)
   const draft: MovieDraft = {
     title: str('title'),
     date: dateValue(date) ? date : '',
@@ -250,6 +254,7 @@ function parseExtraction(content: string): TicketRead {
   const uncertain = Array.isArray(obj.uncertain) ? obj.uncertain
     .map(k => String(k).trim().toLowerCase().replace(/^city$/, 'region'))
     .filter((key): key is keyof MovieDraft => Object.hasOwn(draft, key)) : []
+  if (monthDay && draft.date && !uncertain.includes('date')) uncertain.push('date')
   // 云端的 2D 可能是默认值，只有在本机读到明确标注时才替换手选制式。
   if (draft.format === '2D' && !uncertain.includes('format')) uncertain.push('format')
   return { ...draft, uncertain }

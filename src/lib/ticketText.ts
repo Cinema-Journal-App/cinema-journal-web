@@ -1,5 +1,5 @@
 import { cinemaChain, cinemaChainKeyword } from './brands'
-import { dateValue, type TicketRead } from './ticketDraft'
+import { dateValue, inferTicketYear, type TicketRead } from './ticketDraft'
 import { parsePrice, type MovieDraft } from '@/types/movie'
 
 export interface OcrLine {
@@ -39,11 +39,7 @@ function screeningDate(text: string, lines: OcrLine[], today: Date) {
     const before = source.slice(0, m.index).slice(-16)
     if (/(?:售票|下单|购买|购票|支付|订单|付款|有效期)(?:时间|日期|至)?\s*[:：]?\s*$/.test(before)) continue
     const month = Number(m[2] || m[4]), day = Number(m[3] || m[5])
-    let year = Number(m[1]) || today.getFullYear()
-    if (!m[1]) {
-      const ahead = Date.UTC(year, month - 1, day) - Date.UTC(year, today.getMonth(), today.getDate())
-      if (ahead > 62 * 86400000) year--
-    }
+    const year = m[1] ? Number(m[1]) : inferTicketYear(month, day, today)
     const date = `${year}.${month}.${day}`
     if (!dateValue(date)) continue
     const candidate = { date, uncertain: !m[1] || (before.endsWith('Date ') && day <= 12) }

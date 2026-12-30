@@ -5,6 +5,14 @@ import { titleKey } from './titleName'
 
 export type TicketRead = Partial<MovieDraft> & { uncertain?: (keyof MovieDraft)[] }
 
+/** 预售可跨年。以今天往后 62 天为上限，取不晚于上限的最近一次月日。 */
+export function inferTicketYear(month: number, day: number, today: Date) {
+  const cutoff = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 62)
+  const year = cutoff.getFullYear()
+  const candidate = new Date(year, month - 1, day)
+  return candidate.getMonth() === month - 1 && candidate <= cutoff ? year : year - 1
+}
+
 export function draftFrom(record: MovieRecord): MovieDraft {
   const { title, date, format, cinema, hall, seat, price, currency = 'CNY', note, special, region } = record
   return { title, date, format, cinema, hall, seat, price, currency, note, special, region }
