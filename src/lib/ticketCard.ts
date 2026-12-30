@@ -1,4 +1,4 @@
-import { formatCategory, formatPrice, isUnknownCinema, type MovieRecord } from '@/types/movie'
+import { formatCategory, formatPrice, isUnknownCinema, type MovieRecord, type RecordCustomField } from '@/types/movie'
 import { comparableName } from './brands'
 import { sequence, fullDate } from './library'
 import { posterUrl } from './tmdb'
@@ -12,7 +12,8 @@ const margin = 72
 const right = width - margin
 const inner = right - margin
 
-export async function renderTicketCard(record: MovieRecord, records: MovieRecord[], posterPath: string | null, tone: Paper, vertical: boolean) {
+export async function renderTicketCard(record: MovieRecord, records: MovieRecord[], posterPath: string | null,
+  tone: Paper, vertical: boolean, fields: RecordCustomField[] = []) {
   const { bg, fg, muted, accent, surface } = paper[tone]
   const canvas = document.createElement('canvas')
   canvas.width = width
@@ -67,13 +68,34 @@ export async function renderTicketCard(record: MovieRecord, records: MovieRecord
     ctx.fillStyle = accent
     ctx.fillRect(0, 0, width, 14)
   }
+  // 先按实际字体折行，给票尾条码留出固定的空间。
+  const start = !vertical && poster ? 474 : margin
+  const labelWidth = Math.floor((right - start) * 0.26)
+  const valueX = start + labelWidth + (vertical ? 32 : 20)
+  const labelSize = vertical ? 29 : 22
+  const valueSize = vertical ? 36 : 25
+  const lineHeight = vertical ? 52 : 36
+  const rows = fields.map(field => {
+    font(labelSize)
+    const labels = textLines(ctx, field.name, labelWidth)
+    font(valueSize, 600)
+    const values = textLines(ctx, field.value, right - valueX)
+    return { labels, values, height: lineHeight * Math.max(labels.length, values.length) + (vertical ? 24 : 12) }
+  })
+  const fieldHeight = rows.reduce((total, row) => total + row.height, 0)
+  function drawFields(top: number) {
+    for (const row of rows) {
+      row.labels.forEach((line, i) => text(line, start, top + i * lineHeight, labelSize, muted, 500, labelWidth))
+      row.values.forEach((line, i) => text(line, valueX, top + i * lineHeight, valueSize, fg, 600, right - valueX))
+      top += row.height
+    }
+  }
   if (!vertical) {
-    background(630)
-    let x = margin
+    background(630 + fieldHeight)
+    const x = start
     if (poster) {
-      drawCoverImage(ctx, poster, 56, 75, 320, 480, 16)
-      dashedVLine(ctx, 425, 40, 590)
-      x = 474
+      drawCoverImage(ctx, poster, 56, 75 + fieldHeight / 2, 320, 480, 16)
+      dashedVLine(ctx, 425, 40, 590 + fieldHeight)
     }
     const room = right - x
     brand(x, 80, 21)
@@ -90,10 +112,11 @@ export async function renderTicketCard(record: MovieRecord, records: MovieRecord
     text(cinema, x, 365, 27, fg, 600, room)
     text([record.hall, record.seat].filter(Boolean).join('   ·   ') || '—', x, 407, 25, muted, 500, room)
     if (note) text(note.replace(/\s+/g, ' '), x, 465, 23, fg, 400, room)
-    dashedHLine(ctx, x, 500, right)
+    drawFields(note ? 512 : 460)
+    dashedHLine(ctx, x, 500 + fieldHeight, right)
     ctx.fillStyle = fg
-    drawBarcode(ctx, no, x, 535, 226, 46)
-    text(visit, right, 567, 22, muted, 500, room - 245, 'right')
+    drawBarcode(ctx, no, x, 535 + fieldHeight, 226, 46)
+    text(visit, right, 567 + fieldHeight, 22, muted, 500, room - 245, 'right')
     return png(canvas)
   }
 
@@ -105,7 +128,7 @@ export async function renderTicketCard(record: MovieRecord, records: MovieRecord
   const offset = logo ? 84 : 0
   const cinemas = textLines(ctx, cinema, inner - offset)
   const extra = (title.length - 1) * 80 + (cinemas.length - 1) * 56 + Math.max(0, notes.length - 3) * 58
-  const height = 2238 + extra
+  const height = 2238 + extra + fieldHeight
   background(height)
   brand(margin, 110, 34)
   text(number, right, 110, 32, muted, 550, 380, 'right')
@@ -171,6 +194,8 @@ export async function renderTicketCard(record: MovieRecord, records: MovieRecord
     text(part, margin + offset, y, 40, fg, 600, inner - offset)
   }
   y += 55
+  drawFields(y + 20)
+  y += fieldHeight
   ctx.fillStyle = surface
   roundedRect(ctx, margin, y, inner, height - 392 - y, 24)
   ctx.fill()

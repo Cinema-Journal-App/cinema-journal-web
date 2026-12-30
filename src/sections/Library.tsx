@@ -93,7 +93,7 @@ export default function Library({ tab, focus, records, films, filters: f, photoI
         <div className="relative w-full min-w-0 sm:min-w-[12rem] sm:flex-1">
           <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
           <Input id="records-search" value={f.q} onChange={e => change({ q: e.target.value })}
-            aria-label="搜索片库" placeholder="搜索片名、影院、座位或随笔…" className="bg-card pl-9 pr-9" />
+            aria-label="搜索片库" placeholder="搜索片名、影院、座位、随笔或自定义栏…" className="bg-card pl-9 pr-9" />
           {f.q ? <button aria-label="清空关键词" className="absolute right-0 top-0 p-2.5" onClick={() => change({ q: '' })}><X size={16} /></button>
             : <kbd className="absolute right-2.5 top-2 hidden rounded border px-1.5 text-xs text-muted-foreground sm:block">/</kbd>}
         </div>

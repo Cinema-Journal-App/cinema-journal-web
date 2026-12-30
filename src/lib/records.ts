@@ -4,7 +4,7 @@
  */
 import { mergePosterEntries, posterEntriesKey, sanitizePosterEntries, type PosterEntries } from '@/lib/tmdb'
 import type { MovieRecord } from '@/types/movie'
-import { CURRENCIES, approxCny, dedupBase, learnRegionMap, normSeat, normalizeDate, parsePrice } from '@/types/movie'
+import { CURRENCIES, approxCny, cleanCustomFields, dedupBase, learnRegionMap, normSeat, normalizeDate, parsePrice } from '@/types/movie'
 
 export function deriveYear(date: string): number {
   const m = /^(\d{4})/.exec(date.trim())
@@ -66,6 +66,7 @@ export function sanitizeRecord(raw: unknown): MovieRecord | null {
   const date = normalizeDate(str(r.date))
   const currency = str(r.currency).toUpperCase()
   const year = num(r.year)
+  const customFields = cleanCustomFields(r.customFields)
   return {
     id: validId(r.id) ?? newId(),
     title,
@@ -77,6 +78,7 @@ export function sanitizeRecord(raw: unknown): MovieRecord | null {
     price: typeof r.price === 'string' ? parsePrice(r.price) : num(r.price),
     currency: (CURRENCIES as readonly string[]).includes(currency) ? currency : 'CNY',
     note: strOrNull(r.note),
+    ...(customFields && { customFields }),
     special: strOrNull(r.special),
     region: str(r.region),
     year: year !== null && Number.isInteger(year) ? year : deriveYear(date),
@@ -136,10 +138,11 @@ export interface Snapshot {
   tombstones: Tombstone[]
 }
 
-/** 不含影院校正与 API Key 时沿用 schema 3；含影院校正用 schema 4；含 API Key 用 schema 5 */
+/** 快照只使用当前内容所需的最高版本。 */
 export const SCHEMA_VERSION = 3
 const LOCATION_SCHEMA = 4
 const API_KEYS_SCHEMA = 5
+const CUSTOM_FIELDS_SCHEMA = 6
 
 function normalizeApiKeys(apiKeys?: SyncedApiKeys): SyncedApiKeys | undefined {
   if (!apiKeys) return undefined
@@ -149,17 +152,18 @@ function normalizeApiKeys(apiKeys?: SyncedApiKeys): SyncedApiKeys | undefined {
   return out.tmdb || out.omdb ? out : undefined
 }
 
-export function payloadSchema(entries?: CinemaCorrections, apiKeys?: SyncedApiKeys): number {
+export function payloadSchema(records: MovieRecord[], entries?: CinemaCorrections, apiKeys?: SyncedApiKeys): number {
+  if (records.some(r => r.customFields?.length)) return CUSTOM_FIELDS_SCHEMA
   if (normalizeApiKeys(apiKeys)) return API_KEYS_SCHEMA
   if (entries && Object.keys(entries).length) return LOCATION_SCHEMA
   return SCHEMA_VERSION
 }
 
-function metaFields(entries?: CinemaCorrections, apiKeys?: SyncedApiKeys) {
+function metaFields(records: MovieRecord[], entries?: CinemaCorrections, apiKeys?: SyncedApiKeys) {
   const keys = normalizeApiKeys(apiKeys)
   const hasLocations = !!(entries && Object.keys(entries).length)
   return {
-    schema: payloadSchema(entries, keys),
+    schema: payloadSchema(records, entries, keys),
     ...(hasLocations ? { cinemaCorrections: entries } : {}),
     ...(keys ? { apiKeys: keys } : {}),
   }
@@ -168,13 +172,13 @@ function metaFields(entries?: CinemaCorrections, apiKeys?: SyncedApiKeys) {
 export function withApiKeys(snapshot: Snapshot, apiKeys?: SyncedApiKeys): Snapshot {
   const { cinemaCorrections, ...rest } = snapshot
   delete rest.apiKeys
-  return { ...rest, ...metaFields(cinemaCorrections, apiKeys) }
+  return { ...rest, ...metaFields(snapshot.records, cinemaCorrections, apiKeys) }
 }
 
 export function setCinemaCorrection(snapshot: Snapshot, key: string, location: CinemaCorrection['location'], updatedAt: number): Snapshot {
   const entry = location ? { location, updatedAt } : { updatedAt }
   const corrections = { ...snapshot.cinemaCorrections, [key]: entry }
-  return { ...snapshot, ...metaFields(corrections, snapshot.apiKeys) }
+  return { ...snapshot, ...metaFields(snapshot.records, corrections, snapshot.apiKeys) }
 }
 
 function readApiKeys(raw: unknown): SyncedApiKeys | undefined {
@@ -249,13 +253,16 @@ function sanitizeTombstones(raw: unknown, liveIds: Set<string>): Tombstone[] {
  * 格式不对抛 NOT_SNAPSHOT；版本比本程序新抛 SchemaTooNewError。
  */
 export function parseSnapshot(raw: unknown): Snapshot {
-  if (Array.isArray(raw)) return { schema: SCHEMA_VERSION, records: sanitizeRecords(raw).records, tombstones: [] }
+  if (Array.isArray(raw)) {
+    const { records } = sanitizeRecords(raw)
+    return { schema: payloadSchema(records), records, tombstones: [] }
+  }
   const records = sanitizeRecords(snapshotRecords(raw)).records
   const obj = raw as Record<string, unknown>
   const tombstones = sanitizeTombstones(obj.tombstones, new Set(records.map(r => r.id)))
   const corrections = readCorrections(obj.cinemaCorrections)
   const apiKeys = readApiKeys(obj.apiKeys)
-  return { ...metaFields(corrections, apiKeys), records, tombstones }
+  return { ...metaFields(records, corrections, apiKeys), records, tombstones }
 }
 
 /** 从快照文件里取出原始记录数组（不清洗），版本过新抛 SchemaTooNewError，不是快照抛 NOT_SNAPSHOT */
@@ -264,7 +271,7 @@ export function snapshotRecords(raw: unknown): unknown[] {
   const o = raw as Record<string, unknown>
   const schema = num(o.schema)
   if (schema === null || !Array.isArray(o.records)) throw new Error('NOT_SNAPSHOT')
-  if (schema > API_KEYS_SCHEMA) throw new SchemaTooNewError(schema)
+  if (schema > CUSTOM_FIELDS_SCHEMA) throw new SchemaTooNewError(schema)
   return o.records
 }
 
@@ -296,7 +303,7 @@ export function stampChanges(prev: Snapshot, next: MovieRecord[], now: number): 
   for (const r of prev.records) {
     if (!nextIds.has(r.id)) tombstones.push({ id: r.id, deletedAt: now })
   }
-  return { ...metaFields(prev.cinemaCorrections, prev.apiKeys), records, tombstones }
+  return { ...metaFields(records, prev.cinemaCorrections, prev.apiKeys), records, tombstones }
 }
 
 /** 两个版本谁胜出：修改时间新的胜；时间相同时按内容比较，保证各设备合并结果一致 */
@@ -332,7 +339,7 @@ export function mergeSnapshots(a: Snapshot, b: Snapshot): Snapshot {
     if (!corrections[key] || entry.updatedAt > corrections[key].updatedAt) corrections[key] = entry
   }
   const apiKeys = mergeSyncedApiKeys(a.apiKeys, b.apiKeys)
-  return { ...metaFields(corrections, apiKeys), records, tombstones }
+  return { ...metaFields(records, corrections, apiKeys), records, tombstones }
 }
 
 /**

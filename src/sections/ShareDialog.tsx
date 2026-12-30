@@ -20,6 +20,7 @@ export default function ShareDialog({ target, records: initialRecords, onClose }
   const [records] = useState(initialRecords)
   const [tone, setTone] = useState<Paper>('light')
   const [vertical, setVertical] = useState(true)
+  const [selected, setSelected] = useState<number[]>([])
   const [year, setYear] = useState(typeof target === 'number' ? target : viewingYear(target))
   const ticket = typeof target !== 'number'
   const years = [...new Set(records.map(viewingYear))].sort((a, b) => b - a)
@@ -40,12 +41,22 @@ export default function ShareDialog({ target, records: initialRecords, onClose }
           <button className={option} aria-pressed={tone === 'dark'} onClick={() => setTone('dark')}>深色</button>
         </div>
       </div>
-      <Preview key={`${tone}-${vertical}-${year}`} target={ticket ? target : year} records={records} tone={tone} vertical={vertical} />
+      {ticket && !!target.customFields?.length && <fieldset className="min-w-0 rounded-lg bg-muted/50 p-3">
+        <legend className="px-1 text-xs text-muted-foreground">显示自定义栏 · {selected.length ? `已选 ${selected.length} 项` : '全部隐藏'}</legend>
+        <div className="flex max-h-28 flex-wrap gap-x-4 gap-y-2 overflow-auto">
+          {target.customFields.map((field, i) => <label key={i} className="flex min-w-0 cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" className="size-4 shrink-0 accent-amber-500" checked={selected.includes(i)}
+              onChange={e => setSelected(e.target.checked ? [...selected, i] : selected.filter(id => id !== i))} />
+            <span className="truncate" title={field.value}>{field.name} · {field.value}</span>
+          </label>)}
+        </div>
+      </fieldset>}
+      <Preview key={`${tone}-${vertical}-${year}-${selected.join()}`} target={ticket ? target : year} records={records} tone={tone} vertical={vertical} selected={selected} />
     </DialogContent>
   </Dialog>
 }
 
-function Preview({ target, records, tone, vertical }: Omit<Props, 'onClose'> & { tone: Paper; vertical: boolean }) {
+function Preview({ target, records, tone, vertical, selected }: Omit<Props, 'onClose'> & { tone: Paper; vertical: boolean; selected: number[] }) {
   const [image, setImage] = useState<{ file: File; url: string }>()
   const [failed, setFailed] = useState(false)
   const [zoom, setZoom] = useState(false)
@@ -55,7 +66,8 @@ function Preview({ target, records, tone, vertical }: Omit<Props, 'onClose'> & {
     let url = ''
     const posters = getPosterCache()
     const card = typeof target === 'number' ? renderReviewCard(records, target, posters, tone)
-      : renderTicketCard(target, records, findPoster(posters, target.title, target.year)?.poster ?? null, tone, vertical)
+      : renderTicketCard(target, records, findPoster(posters, target.title, target.year)?.poster ?? null, tone, vertical,
+        target.customFields?.filter((_, i) => selected.includes(i)))
     card.then(blob => {
       if (!active) return
       const file = new File([blob], name + '.png', { type: 'image/png' })
@@ -63,7 +75,7 @@ function Preview({ target, records, tone, vertical }: Omit<Props, 'onClose'> & {
       setImage({ file, url })
     }).catch(() => { if (active) setFailed(true) })
     return () => { active = false; if (url) URL.revokeObjectURL(url) }
-  }, [target, records, name, tone, vertical])
+  }, [target, records, name, tone, vertical, selected])
 
   async function share(file: File) {
     try { await navigator.share({ files: [file] }) }

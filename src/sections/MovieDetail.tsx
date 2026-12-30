@@ -140,6 +140,10 @@ export default function MovieDetail({ record: r, results, records, history, phot
               <Field label="座位">{r.seat || '—'}</Field>
               <Field label="制式">{r.format ? <FormatMark format={r.format} date={r.date} /> : '—'}</Field>
               <Field label="特效厅">{r.special ? <FormatMark special={r.special} date={r.date} /> : '—'}</Field>
+              {r.customFields?.map((field, i) => <div key={i} className="col-span-2 min-w-0 break-words">
+                <dt className="mb-1 text-xs text-muted-foreground">{field.name}</dt>
+                <dd className="whitespace-pre-wrap">{field.value}</dd>
+              </div>)}
             </dl>
             <div className="flex flex-wrap justify-between gap-1 border-t border-dashed px-4 py-3 text-xs tabular-nums text-muted-foreground">
               <span>累计第 {ordinal} 场 · {year} 年第 {yearOrdinal} 场</span>

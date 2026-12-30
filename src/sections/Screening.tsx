@@ -227,6 +227,9 @@ function Flow(props: Props) {
             </span>
             {back && match?.id && <Ratings key={match.id} id={match.id} />}
             <span className="mt-3 block whitespace-pre-wrap break-words">{r.note}</span>
+            {r.customFields?.map((field, i) => <span className="mt-3 block whitespace-pre-wrap break-words" key={i}>
+              <span className="block text-xs opacity-60">{field.name}</span>{field.value}
+            </span>)}
           </span>
         </button>
       })}

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { CalendarDays, Check, CircleHelp, Loader2, Repeat2 } from 'lucide-react'
+import { CalendarDays, Check, CircleHelp, CircleMinus, CirclePlus, Loader2, Repeat2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -10,8 +10,8 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { MovieRecord, MovieDraft } from '@/types/movie'
-import { CURRENCIES, CURRENCY_NAMES, FORMAT_OPTIONS, SPECIAL_HALL_OPTIONS, isUnknownCinema, listRegions, normalizeDate, parsePrice, rankedValues } from '@/types/movie'
+import type { MovieRecord, MovieDraft, RecordCustomField } from '@/types/movie'
+import { CURRENCIES, CURRENCY_NAMES, FORMAT_OPTIONS, SPECIAL_HALL_OPTIONS, cleanCustomFields, isUnknownCinema, listRegions, normalizeDate, parsePrice, rankedValues } from '@/types/movie'
 import { nativePreferences, savePreferences } from '@/lib/backup'
 import { completionCandidate, dateValue, draftFrom, fillTicket, groundTicket, learnTicketAliases, type TicketRead } from '@/lib/ticketDraft'
 import { todayStamp } from '@/lib/download'
@@ -64,7 +64,10 @@ export default function MovieFormDialog({ onOpenChange, initial, incoming, recor
   const halls = useMemo(() => rankedValues(records
     .filter(r => r.cinema.trim() === form.cinema.trim() && r.region.trim() === form.region.trim())
     .map(r => r.hall)), [records, form.cinema, form.region])
+  const customFields = form.customFields ?? []
+  const fieldNames = useMemo(() => rankedValues(records.flatMap(r => (r.customFields ?? []).map(f => f.name))), [records])
   const hasDraft = !!(form.title || form.cinema || form.note || form.seat || form.hall || priceText || form.region || form.special ||
+    customFields.some(f => f.name || f.value) ||
     form.currency !== 'CNY' || form.format !== '2D' || form.date !== todayStamp().replaceAll('-', '.'))
   const target = initial ?? completing?.record
   const removed = !!target && !records.some(r => r.id === target.id)
@@ -75,7 +78,8 @@ export default function MovieFormDialog({ onOpenChange, initial, incoming, recor
   const invalidPrice = !!priceText.trim() && (price === null || price < 0)
   const parsed = dateValue(form.date)
   const invalidDate = !parsed && (removed || form.date !== initial?.date)
-  const valid = form.title.trim() && !invalidDate && !invalidPrice
+  const incomplete = customFields.findIndex(f => !!f.name.trim() !== !!f.value.trim())
+  const valid = form.title.trim() && !invalidDate && !invalidPrice && incomplete < 0
   const busy = saving || extracting
 
   function set<K extends keyof MovieDraft>(k: K, v: MovieDraft[K]) {
@@ -114,6 +118,7 @@ export default function MovieFormDialog({ onOpenChange, initial, incoming, recor
       cinema: form.cinema.trim(), region: form.region.trim(),
       format: form.format.trim(), hall: form.hall.trim(), seat: form.seat.trim(),
       special: form.special?.trim() || null, note: form.note?.trim() || null,
+      customFields: cleanCustomFields(customFields),
     }
     const id = onSubmit(draft, removed ? undefined : target)
     if (!id) return
@@ -269,6 +274,7 @@ export default function MovieFormDialog({ onOpenChange, initial, incoming, recor
           </>, true)}
           {field('note', '观影随笔 / 备注', <textarea id="movie-note" className="block min-h-20 w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-sm placeholder:text-muted-foreground sm:text-sm"
             value={form.note ?? ''} onChange={e => set('note', e.target.value)} placeholder="散场后，想记住什么？" />, true)}
+          <CustomFieldsEditor fields={customFields} names={fieldNames} onChange={rows => set('customFields', rows)} incomplete={incomplete} />
         </fieldset>
       </div>
       <DialogFooter className="flex-row flex-wrap justify-end border-t px-4 py-3">
@@ -307,4 +313,46 @@ export default function MovieFormDialog({ onOpenChange, initial, incoming, recor
       </AlertDialog>
     </DialogContent>
   </Dialog>
+}
+
+function CustomFieldsEditor({ fields, names, onChange, incomplete }: {
+  fields: RecordCustomField[]
+  names: string[]
+  onChange: (rows: RecordCustomField[]) => void
+  incomplete: number
+}) {
+  const used = new Set(fields.map(f => f.name.trim()))
+  const options = [...new Set([...names, '同行人', '票类', '购票平台', '电影节'])].filter(n => !used.has(n)).slice(0, 8)
+  function change(index: number, patch: Partial<RecordCustomField>) {
+    onChange(fields.map((row, i) => i === index ? { ...row, ...patch } : row))
+  }
+  function add(name = '') {
+    const blank = name ? fields.map(f => f.name.trim()).lastIndexOf('') : -1
+    if (blank >= 0) change(blank, { name })
+    else onChange([...fields, { name, value: '' }])
+    const id = `custom-${name ? 'value' : 'name'}-${blank >= 0 ? blank : fields.length}`
+    requestAnimationFrame(() => document.getElementById(id)?.focus())
+  }
+  return <section className="min-w-0 space-y-2 sm:col-span-2">
+    <div className="flex items-center justify-between">
+      <h3 className="text-xs font-medium text-muted-foreground">自定义栏</h3>
+      <button className="inline-flex items-center gap-1 py-1 text-sm font-medium text-amber-800 hover:underline dark:text-amber-300"
+        type="button" onClick={() => add()}><CirclePlus size={16} />添加自定义栏</button>
+    </div>
+    {fields.map((f, i) => <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)_auto] items-start gap-2">
+      <Input id={`custom-name-${i}`} aria-label={`栏名 ${i + 1}`} placeholder="栏名" value={f.name}
+        onChange={e => change(i, { name: e.target.value })} />
+      <textarea id={`custom-value-${i}`} aria-label={`内容 ${i + 1}`} placeholder="内容" rows={Math.min(5, f.value.split('\n').length)}
+        className="max-h-36 min-h-10 min-w-0 resize-y rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-sm [field-sizing:content] sm:text-sm"
+        value={f.value} onChange={e => change(i, { value: e.target.value })} />
+      <Button type="button" variant="ghost" size="icon" aria-label={`删除自定义栏 ${f.name || i + 1}`}
+        onClick={() => onChange(fields.filter((_, j) => i !== j))}><CircleMinus className="text-rose-500" /></Button>
+    </div>)}
+    {incomplete >= 0 && <p className="text-xs text-rose-600" role="status">请补全第 {incomplete + 1} 个自定义栏的栏名和内容，或删除这一栏</p>}
+    <div className="flex flex-wrap gap-1.5">
+      {options.map(name => <button type="button" key={name} className="max-w-full truncate rounded-full bg-muted px-3 py-1.5 text-xs hover:bg-amber-500/15"
+        onClick={() => add(name)}>{name}</button>)}
+    </div>
+    <p className="text-xs leading-5 text-muted-foreground">只记在这次观影里。分享票根时，可单独选择要显示的栏。</p>
+  </section>
 }

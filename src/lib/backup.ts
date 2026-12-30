@@ -87,7 +87,7 @@ export function fullBackup(payload: SyncPayload) {
   const { records, tombstones, posters, cinemaCorrections } = payload
   return {
     _type: 'yingjian-backup', version: 1, exportedAt: new Date().toISOString(),
-    schema: payloadSchema(cinemaCorrections), records, tombstones, posters, cinemaCorrections, settings,
+    schema: payloadSchema(records, cinemaCorrections), records, tombstones, posters, cinemaCorrections, settings,
   }
 }
 

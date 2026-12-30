@@ -4,6 +4,7 @@ const columns: [keyof MovieDraft, ...string[]][] = [
   ['title', '影片', '片名'], ['date', '日期'], ['region', '地区', '城市'], ['format', '格式', '制式'],
   ['cinema', '影院'], ['hall', '影厅'], ['seat', '座位'], ['price', '票价'], ['currency', '币种'],
   ['note', '备注'], ['special', '特效厅标注', '特效厅', '特效'],
+  ['customFields', '自定义栏'],
 ]
 
 export function recordsCsv(records: MovieRecord[]): string {
@@ -11,8 +12,12 @@ export function recordsCsv(records: MovieRecord[]): string {
     const s = String(value ?? '')
     return /[",\r\n]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s
   }
-  const header = columns.map(([, name]) => name).join(',')
-  const lines = records.map(r => columns.map(([key]) => escape(key === 'currency' ? r.currency || 'CNY' : r[key])).join(','))
+  const exported = records.some(r => r.customFields?.length) ? columns : columns.filter(([key]) => key !== 'customFields')
+  const header = exported.map(([, name]) => name).join(',')
+  const lines = records.map(r => exported.map(([key]) => {
+    if (key === 'customFields') return r.customFields?.length ? escape(JSON.stringify(r.customFields)) : ''
+    return escape(key === 'currency' ? r.currency || 'CNY' : r[key])
+  }).join(','))
   return '\uFEFF' + [header, ...lines].join('\n')
 }
 
@@ -48,13 +53,21 @@ export function csvRecords(text: string) {
   const [header, ...rows] = csvRows(text.replace(/^\uFEFF/, ''))
   const names = header?.map(s => s.toLowerCase()) ?? []
   const fields = columns.map(([key, ...aliases]) => {
-    const index = [...aliases, key].map(name => names.indexOf(name)).find(i => i >= 0)
+    const index = [...aliases, key.toLowerCase()].map(name => names.indexOf(name)).find(i => i >= 0)
     return { key, index }
   })
   if (fields[0].index === undefined) throw new Error('CSV 表头需包含「影片」「片名」或 title')
   return rows.map(row => {
-    const record: Record<string, string> = {}
-    for (const { key, index } of fields) if (index !== undefined) record[key] = row[index] ?? ''
+    const record: Record<string, unknown> = {}
+    for (const { key, index } of fields) {
+      if (index === undefined) continue
+      const value = row[index] ?? ''
+      if (key === 'customFields') {
+        if (!value) continue
+        try { record[key] = JSON.parse(value) }
+        catch { throw new Error('CSV 中的自定义栏需填写 JSON 数组或留空') }
+      } else record[key] = value
+    }
     return record
   })
 }

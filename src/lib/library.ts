@@ -41,6 +41,7 @@ export function filterRecords(records: MovieRecord[], f: Filters, posters: Poste
     if (!tokens.length) return true
     const fields = foldSearch([
       r.title, r.date, r.cinema, r.hall, r.seat, r.region, r.format, r.special, formatCategory(r), r.note,
+      ...(r.customFields ?? []).flatMap(field => [field.name, field.value]),
       findPoster(posters, r.title, r.year)?.title,
     ].join(' '))
     return tokens.every(t => fields.includes(t))

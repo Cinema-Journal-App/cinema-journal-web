@@ -1,3 +1,23 @@
+export interface RecordCustomField {
+  name: string
+  value: string
+}
+
+export function cleanCustomFields(input: unknown): RecordCustomField[] | undefined {
+  if (input == null) return
+  if (!Array.isArray(input)) throw new Error('自定义栏格式不正确')
+  const fields: RecordCustomField[] = []
+  for (const [i, row] of input.entries()) {
+    if (typeof row?.name !== 'string' || typeof row?.value !== 'string') throw new Error('自定义栏格式不正确')
+    const name = row.name.trim()
+    const value = row.value.trim()
+    if (!name && !value) continue
+    if (!name || !value) throw new Error(`请补全第 ${i + 1} 个自定义栏的栏名和内容，或删除这一栏`)
+    fields.push({ name, value })
+  }
+  return fields.length ? fields : undefined
+}
+
 export interface MovieRecord {
   /** 全局唯一 id（UUID）；多设备同步按它对齐记录 */
   id: string
@@ -11,6 +31,7 @@ export interface MovieRecord {
   /** 票价币种代码（CNY/HKD/…），缺省视为 CNY */
   currency?: string
   note: string | null
+  customFields?: RecordCustomField[]
   special: string | null
   region: string
   year: number

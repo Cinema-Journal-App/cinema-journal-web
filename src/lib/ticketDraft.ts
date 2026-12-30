@@ -15,8 +15,8 @@ export function inferTicketYear(month: number, day: number, today: Date) {
 }
 
 export function draftFrom(record: MovieRecord): MovieDraft {
-  const { title, date, format, cinema, hall, seat, price, currency = 'CNY', note, special, region } = record
-  return { title, date, format, cinema, hall, seat, price, currency, note, special, region }
+  const { title, date, format, cinema, hall, seat, price, currency = 'CNY', note, customFields, special, region } = record
+  return { title, date, format, cinema, hall, seat, price, currency, note, customFields, special, region }
 }
 
 export function dateValue(s: string) {
