@@ -1,7 +1,7 @@
 import { formatCategory, viewingYear, type MovieRecord } from '@/types/movie'
 import { sortRecords, type SortKey } from './records'
 import { findPoster, type PosterCache } from './tmdb'
-import { cinemaSites } from './viewingMap'
+import { cinemaKey, cinemaSites } from './viewingMap'
 import { foldSearch } from './brands'
 
 export interface Filters {
@@ -10,18 +10,18 @@ export interface Filters {
   month: string
   region: string
   category: string
-  cinema: string
+  cinemaKey: string
   photos: boolean
   sort: SortKey
   desc: boolean
 }
 
 export const initialFilters: Filters = {
-  q: '', year: '', month: '', region: '', category: '', cinema: '', photos: false, sort: 'date', desc: true,
+  q: '', year: '', month: '', region: '', category: '', cinemaKey: '', photos: false, sort: 'date', desc: true,
 }
 
 export function searchCinemas(records: MovieRecord[], f: Filters) {
-  if (!f.q.trim() || f.year || f.month || f.region || f.category || f.cinema || f.photos) return []
+  if (!f.q.trim() || f.year || f.month || f.region || f.category || f.cinemaKey || f.photos) return []
   const tokens = foldSearch(f.q.trim()).split(/\s+/)
   return cinemaSites(records).filter(site => {
     const name = foldSearch(site.name + ' ' + site.city)
@@ -36,7 +36,7 @@ export function filterRecords(records: MovieRecord[], f: Filters, posters: Poste
     if (f.month && r.date.slice(5, 7) !== f.month) return false
     if (f.region && r.region !== f.region) return false
     if (f.category && formatCategory(r) !== f.category) return false
-    if (f.cinema && r.cinema !== f.cinema) return false
+    if (f.cinemaKey && cinemaKey(r.region, r.cinema) !== f.cinemaKey) return false
     if (f.photos && !photoIds.has(r.id)) return false
     if (!tokens.length) return true
     const fields = foldSearch([

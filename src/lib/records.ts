@@ -371,27 +371,32 @@ export function syncPayloadKey(p: SyncPayload): string {
   return snapshotKey(p) + '#' + posterEntriesKey(p.posters)
 }
 
-/**
- * 合并导入：把 list 补充进 records，按「片名+日期+影院+座位」去重。
- * 座位一致或任一方座位为空（信息不全不敢放行）即视为重复；
- * 新增记录保留文件里的 id（与现有记录撞 id 时重新生成），地区沿用学习结果。
- */
+/** 同一城市内按片名、日期、影院和座位去重。任一座位为空也视为重复。 */
 export function mergeInto(records: MovieRecord[], list: MovieRecord[]) {
-  const seen = records.map(r => ({ base: dedupBase(r), seat: normSeat(r.seat) }))
-  const regionMap = learnRegionMap(records)
+  const regionMap = learnRegionMap([...records, ...list])
+  const seats = new Map<string, Set<string>>()
+  const seatsFor = (r: MovieRecord) => {
+    const key = dedupBase(r)
+    const existing = seats.get(key)
+    if (existing) return existing
+    const group = new Set<string>()
+    seats.set(key, group)
+    return group
+  }
+  for (const r of records) seatsFor(r).add(normSeat(r.seat))
   const used = new Set(records.map(r => r.id))
   const merged = [...records]
   let added = 0
   let skipped = 0
   for (const r of list) {
-    const base = dedupBase(r)
+    const region = r.region.trim() || regionMap.get(r.cinema.trim()) || ''
+    const seen = seatsFor({ ...r, region })
     const seat = normSeat(r.seat)
-    if (seen.some(e => e.base === base && (e.seat === seat || e.seat === '' || seat === ''))) {
+    if (seen.has(seat) || seen.has('') || (!seat && seen.size)) {
       skipped += 1
       continue
     }
-    seen.push({ base, seat })
-    const region = r.region || regionMap.get(r.cinema) || ''
+    seen.add(seat)
     const id = used.has(r.id) ? newId() : r.id
     used.add(id)
     merged.push({ ...r, id, region })
@@ -403,7 +408,7 @@ export function mergeInto(records: MovieRecord[], list: MovieRecord[]) {
 /** 整体替换：保留文件里的 id（sanitizeRecords 已去重），缺地区的按文件内数据学习补全 */
 export function replaceWith(list: MovieRecord[]): MovieRecord[] {
   const map = learnRegionMap(list)
-  return list.map(r => ({ ...r, region: r.region || map.get(r.cinema) || '' }))
+  return list.map(r => ({ ...r, region: r.region.trim() || map.get(r.cinema.trim()) || '' }))
 }
 
 export type SortKey = 'date' | 'price' | 'title'

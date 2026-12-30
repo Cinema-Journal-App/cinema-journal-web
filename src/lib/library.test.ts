@@ -25,6 +25,8 @@ describe('票根、海报墙和表格共用筛选', () => {
   it('全角和重音折叠，纯关键词展示分店，跨城市同名影院各自计数', () => {
     const list = [{ ...first, title: 'Café 10' }, { ...second, title: 'Café 2' }, { ...last, region: '上海', cinema: second.cinema }]
     expect(filterRecords(list, { ...initialFilters, q: 'ＣＡＦＥ', sort: 'title', desc: false }, {}, new Set()).map(r => r.id)).toEqual(['b', 'a'])
+    const shanghai = { ...initialFilters, cinemaKey: '上海\n' + second.cinema }
+    expect(filterRecords(list, shanghai, {}, new Set())).toEqual([list[2]])
     const q = { ...initialFilters, q: '万达 ＣＢＤ' }
     expect(searchCinemas(list, q).map(s => s.city)).toEqual(['上海', '北京'])
     expect(searchCinemas(list, { ...q, q: '北京 万达' }).map(s => s.records[0].id)).toEqual(['b'])
@@ -45,7 +47,7 @@ describe('票根、海报墙和表格共用筛选', () => {
     expect(search({ q: 'evening' })).toEqual(['b', 'a'])
   })
   it('组合筛选包含只记月份的票，有原图只看本机留档', () => {
-    expect(search({ year: '2026', month: '07', region: '北京', cinema: second.cinema, category: 'IMAX 激光' })).toEqual(['b'])
+    expect(search({ year: '2026', month: '07', region: '北京', cinemaKey: '北京\n' + second.cinema, category: 'IMAX 激光' })).toEqual(['b'])
     expect(search({ photos: true })).toEqual(['b'])
     expect(search({ photos: true, month: '10' })).toEqual([])
   })

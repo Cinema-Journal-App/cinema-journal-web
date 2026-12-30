@@ -88,7 +88,7 @@ describe('formatCategory（制式归类）', () => {
 })
 
 describe('learnRegionMap（影院→地区学习）', () => {
-  it('取每家影院出现次数最多的地区', () => {
+  it('只有唯一城市时才补全，同名异地不按频率猜测', () => {
     const list = [
       rec({ cinema: '万达影城A', region: '北京' }),
       rec({ id: '2', cinema: '万达影城A', region: '北京' }),
@@ -96,7 +96,7 @@ describe('learnRegionMap（影院→地区学习）', () => {
       rec({ id: '4', cinema: '百丽宫', region: '上海' }),
     ]
     const map = learnRegionMap(list)
-    expect(map.get('万达影城A')).toBe('北京')
+    expect(map.has('万达影城A')).toBe(false)
     expect(map.get('百丽宫')).toBe('上海')
   })
   it('空影院或空地区不参与', () => {

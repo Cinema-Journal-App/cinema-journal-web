@@ -302,8 +302,8 @@ export function useMovies() {
     return setRecords(prev =>
       prev.map(r => {
         if (r.id !== id) return r
-        const region =
-          draft.region?.trim() || learnRegionMap(prev.filter(x => x.id !== id)).get(draft.cinema.trim()) || ''
+        const cinema = draft.cinema.trim()
+        const region = draft.region?.trim() || (cinema === r.cinema.trim() ? '' : learnRegionMap(prev).get(cinema) ?? '')
         const year = draft.date === r.date ? r.year : deriveYear(draft.date)
         return { ...draft, region, id, year, updatedAt: r.updatedAt }
       })

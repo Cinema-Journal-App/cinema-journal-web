@@ -2,6 +2,7 @@ import { isUnknownCinema, learnRegionMap, normalizeDate, type MovieDraft, type M
 import { cinemaBranch, cinemaChain, comparableName, likelyBranch, nameSkeleton } from './brands'
 import type { Aliases } from './backup'
 import { titleKey } from './titleName'
+import { cinemaKey } from './viewingMap'
 
 export type TicketRead = Partial<MovieDraft> & { uncertain?: (keyof MovieDraft)[] }
 
@@ -27,10 +28,12 @@ export function dateValue(s: string) {
   if (value.getMonth() === Number(m) - 1 && value.getFullYear() === Number(y)) return value
 }
 
-export function completionCandidate(records: MovieRecord[], title: string, date: string) {
+export function completionCandidate(records: MovieRecord[], title: string, date: string, region = '') {
   const day = normalizeDate(date)
   if (!title.trim() || !dateValue(day) || day.endsWith('?')) return
-  const matches = records.filter(r => r.title.trim() === title.trim())
+  const city = region.trim()
+  const matches = records.filter(r => r.title.trim() === title.trim() &&
+    (!city || !r.region.trim() || r.region.trim() === '未知' || r.region.trim() === city))
   return matches.find(r => normalizeDate(r.date) === day) ??
     matches.find(r => normalizeDate(r.date) === day.slice(0, 8) + '?')
 }
@@ -95,12 +98,17 @@ export function groundTicket(raw: TicketRead, records: MovieRecord[], aliases?: 
   }
   if (draft.cinema && !isUnknownCinema(draft.cinema)) {
     const cinema = draft.cinema
-    const city = draft.region === '未知' ? '' : draft.region
+    const city = draft.region === '未知' ? '' : draft.region?.trim()
     const nearby = city ? records.filter(r => !r.region || r.region === city) : records
     const known = frequent(nearby.map(r => r.cinema).filter(s => !isUnknownCinema(s))).map(([s]) => s)
     const key = comparableName(cinema)
-    const alias = aliases?.cinemas[key]
-    const same = (alias && (!city || known.includes(alias)) ? alias : undefined) ??
+    let alias = city ? aliases?.cinemas[cinemaKey(city, key)] : undefined
+    const previous = aliases?.cinemas[key]
+    if (!alias && previous) {
+      const regions = learnRegionMap(records)
+      if (city ? regions.get(previous) === city : !known.includes(cinema) || regions.has(cinema)) alias = previous
+    }
+    const same = alias ??
       known.find(c => comparableName(c) === key) ?? known.find(c => nameSkeleton(c) === nameSkeleton(cinema))
     if (same) { draft.cinema = same; uncertain.delete('cinema') }
     else {
@@ -124,15 +132,22 @@ export function groundTicket(raw: TicketRead, records: MovieRecord[], aliases?: 
         else if (likely.length) suggestedCinema = likely[0]
       }
     }
-    const visits = records.filter(r => r.cinema === draft.cinema)
-    draft.region = city || learnRegionMap(visits).get(draft.cinema) || draft.region
-    const otherCity = visits.some(r => r.region && r.region !== draft.region)
-    if (otherCity && !city) uncertain.add('region')
+    const visits = records.filter(r => r.cinema.trim() === draft.cinema)
+    const inferred = learnRegionMap(visits).get(draft.cinema)
+    draft.region = city || inferred
+    if (!draft.region && visits.some(r => r.region)) uncertain.add('region')
     if (draft.hall) {
-      const local = visits.filter(r => r.hall && (!otherCity || r.region === draft.region))
+      const region = draft.region || ''
+      const local = visits.filter(r => r.hall && r.region.trim() === region)
       const halls = frequent(local.map(r => r.hall)).map(([s]) => s)
-      const alias = aliases?.halls[draft.cinema + '|' + comparableName(draft.hall)]
-      draft.hall = (alias && (!otherCity || halls.includes(alias)) ? alias : undefined) ?? matchHall(draft.hall, halls) ?? draft.hall
+      const key = draft.cinema + '|' + comparableName(draft.hall)
+      let alias = aliases?.halls[cinemaKey(region, key)]
+      if (!alias && (region === inferred || !visits.length)) alias = aliases?.halls[key]
+      if (aliases && !alias && !region && !visits.length) {
+        const matches = Object.keys(aliases.halls).filter(k => k.endsWith('\n' + key))
+        if (matches.length === 1) alias = aliases.halls[matches[0]]
+      }
+      draft.hall = alias ?? matchHall(draft.hall, halls) ?? draft.hall
       if (!draft.special) {
         const values = frequent(local.filter(r => r.hall === draft.hall).map(r => r.special || ''))
         const top = values[0]
@@ -186,7 +201,10 @@ export function learnTicketAliases(raw: Partial<MovieDraft>, saved: MovieDraft, 
   const b = nameSkeleton(saved.title)
   const similar = a.includes(b) || b.includes(a) || bigramSimilarity(a, b) >= 0.5
   remember(aliases.titles, raw.title || '', similar ? saved.title : '')
-  remember(aliases.cinemas, raw.cinema || '', saved.cinema)
-  if (saved.cinema) remember(aliases.halls, raw.hall || '', saved.hall, saved.cinema + '|')
+  const city = raw.region?.trim() || ''
+  if (!city || city === saved.region.trim()) {
+    remember(aliases.cinemas, raw.cinema || '', saved.cinema, city ? city + '\n' : '')
+  }
+  if (saved.cinema) remember(aliases.halls, raw.hall || '', saved.hall, cinemaKey(saved.region, saved.cinema) + '|')
   return aliases
 }

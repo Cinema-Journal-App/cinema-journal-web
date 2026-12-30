@@ -29,6 +29,9 @@ describe('补全旧场次', () => {
     expect(completionCandidate(list, '沙丘3', '2026.08.01')).toBeUndefined()
     expect(completionCandidate(list, '沙丘3', '2026.07.?')).toBeUndefined()
     expect(completionCandidate(list, '沙丘', '2026.07.18')).toBeUndefined()
+    const away = { ...day, region: '上海' }
+    expect(completionCandidate([...list, away], '沙丘3', day.date, '上海')).toBe(away)
+    expect(completionCandidate(list, '沙丘3', day.date, '上海')).toBeUndefined()
   })
 
   it('接受闰日和只记月份的票，拒绝日历会自动滚到下月的日期', () => {
@@ -77,7 +80,7 @@ describe('识票采用历史写法', () => {
     expect(groundTicket(away, [visit({ cinema: north })])).toMatchObject({ draft: away, suggestedCinema: '' })
   })
 
-  it('同名影院只用票面城市的影厅和厅型，城市未知时标记历史推测', () => {
+  it('同名影院按票面城市区分影厅、厅型和别名，城市不明时不猜测', () => {
     const name = '万达影城（万达广场店）'
     const north = visit({ cinema: name, region: '北京', hall: '3号厅', special: 'IMAX GT' })
     const south = visit({ cinema: name, region: '上海', hall: '3厅', special: '杜比影院' })
@@ -87,7 +90,24 @@ describe('识票采用历史写法', () => {
     expect(groundTicket({ ...scan, region: '上海' }, list, aliases).draft)
       .toMatchObject({ region: '上海', hall: '3厅', special: '杜比影院' })
     expect(groundTicket({ ...scan, region: '武汉' }, list, aliases).draft).toEqual({ ...scan, region: '武汉' })
-    expect(groundTicket(scan, list).draft).toMatchObject({ region: '北京', hall: '3号厅', special: 'IMAX GT', uncertain: ['region', 'special'] })
+    expect(groundTicket(scan, list, aliases).draft).toEqual({ ...scan, uncertain: ['region'] })
+    const raw = { ...scan, hall: '未识别' }
+    const learned = learnTicketAliases(raw, draftFrom(south), learnTicketAliases(raw, draftFrom(north)))
+    expect(groundTicket({ ...raw, region: '北京' }, list, learned).draft.hall).toBe('3号厅')
+    expect(groundTicket({ ...raw, region: '上海' }, list, learned).draft.hall).toBe('3厅')
+    expect(groundTicket(raw, list, learned).draft.hall).toBe('未识别')
+  })
+
+  it('两地票面简称相同，改名按票面城市分别记忆', () => {
+    const north = visit({ region: '北京', cinema: '北城影城' })
+    const south = visit({ region: '上海', cinema: '南城影城' })
+    const scan = { cinema: '城市剧院' }
+    const first = learnTicketAliases({ ...scan, region: '北京' }, draftFrom(north))
+    const aliases = learnTicketAliases({ ...scan, region: '上海' }, draftFrom(south), first)
+    for (const row of [north, south]) {
+      expect(groundTicket({ ...scan, region: row.region }, [north, south], aliases).draft.cinema).toBe(row.cinema)
+    }
+    expect(groundTicket(scan, [north, south], aliases).draft.cinema).toBe(scan.cinema)
   })
 
   it('厅号不能重排，普通场至少占一半时不推测特效厅', () => {

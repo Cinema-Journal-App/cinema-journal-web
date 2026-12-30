@@ -206,6 +206,17 @@ describe('mergeSnapshots', () => {
 describe('mergeInto', () => {
   const existing = [rec({ id: 'e5', title: '沙丘', date: '2024.03.01', cinema: '万达', seat: '5排1座', region: '北京' })]
 
+  it('同名影院跨城市保留，同城仍按座位去重，缺城市时参考整批记录', () => {
+    const shanghai = { ...existing[0], region: '上海', id: 's1' }
+    const missing = { ...shanghai, region: '', id: 'm1' }
+    for (const list of [[missing, shanghai], [shanghai, missing]]) {
+      const result = mergeInto(existing, [...list, { ...shanghai, seat: '' }])
+      expect([result.added, result.skipped]).toEqual([2, 1])
+      expect(result.merged.map(r => r.region).sort()).toEqual(['', '上海', '北京'])
+    }
+    expect(replaceWith([...existing, shanghai, missing])[2].region).toBe('')
+    expect(mergeInto([], [missing, shanghai]).skipped).toBe(1)
+  })
   it('片名+日期+影院+座位相同视为重复', () => {
     const { merged, added, skipped } = mergeInto(existing, [rec({ title: '沙丘', date: '2024.03.01', cinema: '万达', seat: '5排1座' })])
     expect([added, skipped]).toEqual([0, 1])

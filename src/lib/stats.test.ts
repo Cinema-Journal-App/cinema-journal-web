@@ -127,13 +127,21 @@ describe('dayCounts（日历热力图）', () => {
 })
 
 describe('topRewatched / topCinemas', () => {
-  it('同场数按影院名称排名，括号里的分店名只显示一次', () => {
+  it('同场数按最近到访日期排名，括号里的分店名只显示一次', () => {
     const list = [
       rec({ cinema: 'CGV影城（颐堤港店）', date: '2026.05.09' }),
       rec({ id: '2', cinema: '万达影城（CBD店）', date: '2026.03.10' }),
       rec({ id: '3', cinema: '中国电影资料馆（艺术影院）' }),
     ]
-    expect(topCinemas(list).map(r => r.name)).toEqual(['万达影城（CBD店）', '中国电影资料馆（艺术影院）', 'CGV影城（颐堤港店）'])
+    expect(topCinemas(list).map(r => r.name)).toEqual(['CGV影城（颐堤港店）', '万达影城（CBD店）', '中国电影资料馆（艺术影院）'])
+  })
+  it('跨城市排行和场次总数按分店计算，未填城市的同名影院单列', () => {
+    const records = [rec({ region: '北京' }), rec({ region: '北京', date: '2026.03.01' }),
+      rec({ region: '上海', date: '2026.06.01' }), rec({ region: '' })]
+    expect(overallStats(records)).toMatchObject({ cinemas: 3, regions: 2 })
+    expect(topCinemas(records).map(c => [c.name, c.value, c.latestDate])).toEqual([
+      ['北京 · 万达影城', 2, '2026.03.01'], ['上海 · 万达影城', 1, '2026.06.01'], ['未填城市 · 万达影城', 1, '2026.01.01'],
+    ])
   })
   it('只保留二刷以上的影片，按次数降序', () => {
     const list = [

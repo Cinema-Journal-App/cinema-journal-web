@@ -1,5 +1,5 @@
 import { isUnknownCinema, type MovieRecord } from '@/types/movie'
-import { sortRecords, type CinemaCorrection } from './records'
+import { sortRecords, titleOrder, type CinemaCorrection } from './records'
 import { cinemaChain } from './brands'
 
 export type Place = NonNullable<CinemaCorrection['location']>
@@ -23,7 +23,14 @@ export function cinemaSites(records: MovieRecord[]) {
     sites.set(key, site)
   }
   return [...sites.values()].sort((a, b) => b.records.length - a.records.length ||
-    b.records[0].date.localeCompare(a.records[0].date) || a.name.localeCompare(b.name, 'zh'))
+    b.records[0].date.localeCompare(a.records[0].date) || titleOrder.compare(a.name, b.name) || titleOrder.compare(a.city, b.city))
+}
+
+export function cinemaLabels(sites: Site[], displayName = (name: string) => name) {
+  const counts = new Map<string, number>()
+  for (const site of sites) counts.set(site.name, (counts.get(site.name) ?? 0) + 1)
+  return new Map(sites.map(({ key, city, name }) =>
+    [key, (counts.get(name)! > 1 ? (city || '未填城市') + ' · ' : '') + displayName(name)]))
 }
 
 export function viewingCities(records: MovieRecord[]) {

@@ -62,14 +62,14 @@ export default function MovieFormDialog({ onOpenChange, initial, incoming, recor
   const regions = useMemo(() => listRegions(records), [records])
   const cinemas = useMemo(() => rankedValues(records.map(r => r.cinema).filter(s => !isUnknownCinema(s))), [records])
   const halls = useMemo(() => rankedValues(records
-    .filter(r => r.cinema === form.cinema.trim() && (!form.region || r.region === form.region.trim()))
+    .filter(r => r.cinema.trim() === form.cinema.trim() && r.region.trim() === form.region.trim())
     .map(r => r.hall)), [records, form.cinema, form.region])
   const hasDraft = !!(form.title || form.cinema || form.note || form.seat || form.hall || priceText || form.region || form.special ||
     form.currency !== 'CNY' || form.format !== '2D' || form.date !== todayStamp().replaceAll('-', '.'))
   const target = initial ?? completing?.record
   const removed = !!target && !records.some(r => r.id === target.id)
   const originalId = target && photoIds.has(target.id) ? target.id : undefined
-  const match = !target && completionCandidate(records, form.title, form.date)
+  const match = !target && completionCandidate(records, form.title, form.date, form.region)
   const seen = target || !form.title.trim() ? 0 : records.filter(r => r.title.trim() === form.title.trim()).length
   const price = parsePrice(priceText)
   const invalidPrice = !!priceText.trim() && (price === null || price < 0)
@@ -230,7 +230,7 @@ export default function MovieFormDialog({ onOpenChange, initial, incoming, recor
           {field('cinema', '影院', <>
             <Input id="movie-cinema" value={form.cinema} onChange={e => {
               const cinema = e.target.value
-              setForm(f => ({ ...f, cinema, region: !f.region || f.region === suggestRegion(f.cinema) ? suggestRegion(cinema) : f.region }))
+              setForm(f => ({ ...f, cinema, region: !f.region || (!target && f.region === suggestRegion(f.cinema)) ? suggestRegion(cinema) : f.region }))
             }} placeholder="输入时自动补全历史影院" list="cinema-options" />
             <datalist id="cinema-options">{cinemas.map(c => <option key={c} value={c} />)}</datalist>
             {scan?.suggestedCinema && form.cinema === scan.raw.cinema &&

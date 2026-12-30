@@ -1,4 +1,4 @@
-import { cinemaKey, cinemaSites } from './viewingMap'
+import { cinemaKey, cinemaLabels, cinemaSites } from './viewingMap'
 import { titleOrder } from './records'
 import type { MovieRecord } from '@/types/movie'
 import { approxCny, formatCategory, isUnknownCinema, viewingYear } from '@/types/movie'
@@ -69,12 +69,10 @@ export function byFormat(records: MovieRecord[]) {
 }
 
 export function topCinemas(records: MovieRecord[], n = 10) {
-  const sites = cinemaSites(records).sort((a, b) => b.records.length - a.records.length ||
-    titleOrder.compare(a.name, b.name) || titleOrder.compare(a.city, b.city))
-  const names = new Map<string, number>()
-  for (const site of sites) names.set(site.name, (names.get(site.name) ?? 0) + 1)
-  return sites.slice(0, n).map(({ key, name, city, records }) => ({
-    key, name: (names.get(name)! > 1 && city ? city + ' · ' : '') + shortCinema(name), full: name,
+  const sites = cinemaSites(records)
+  const labels = cinemaLabels(sites, shortCinema)
+  return sites.slice(0, n).map(({ key, name, records }) => ({
+    key, name: labels.get(key)!, full: name,
     latestDate: records[0].date, value: records.length,
   }))
 }

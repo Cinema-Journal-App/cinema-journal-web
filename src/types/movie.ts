@@ -28,10 +28,10 @@ export function normalizeDate(s: string): string {
   return t
 }
 
-/** 合并导入去重的基础键：片名+日期+影院（空白与全角空格归一，日期补零） */
-export function dedupBase(r: { title: string; date: string; cinema: string }): string {
+/** 合并导入去重的基础键：片名+日期+影院+城市（空白与全角空格归一，日期补零） */
+export function dedupBase(r: Pick<MovieRecord, 'title' | 'date' | 'cinema' | 'region'>): string {
   const norm = (s: string | null | undefined) => (s ?? '').trim().replace(/[\s\u3000]+/g, ' ')
-  return [norm(r.title), normalizeDate(r.date), norm(r.cinema)].join('|')
+  return [norm(r.title), normalizeDate(r.date), norm(r.cinema), r.region.trim()].join('|')
 }
 
 /** 座位归一化（多张票空格分隔，不参与排序比较） */
@@ -90,28 +90,20 @@ export function approxCny(price: number | null | undefined, currency?: string | 
 
 export type MovieDraft = Omit<MovieRecord, 'id' | 'year' | 'updatedAt'>
 
-/**
- * 从现有数据学习「影院 → 地区」的对应关系（取每家影院最常见的地区），
- * 用于新增记录时预填地区，不含任何写死的城市列表。
- */
+/** 只为有唯一已知城市的影院补全地区。 */
 export function learnRegionMap(records: MovieRecord[]): Map<string, string> {
-  const counts = new Map<string, Map<string, number>>()
+  const regions = new Map<string, string>()
+  const ambiguous = new Set<string>()
   for (const r of records) {
-    if (!r.cinema || !r.region) continue
-    const m = counts.get(r.cinema) ?? new Map<string, number>()
-    m.set(r.region, (m.get(r.region) ?? 0) + 1)
-    counts.set(r.cinema, m)
+    const name = r.cinema.trim(), city = r.region.trim()
+    if (!city || isUnknownCinema(name) || ambiguous.has(name)) continue
+    const previous = regions.get(name)
+    if (previous && previous !== city) {
+      ambiguous.add(name)
+      regions.delete(name)
+    } else regions.set(name, city)
   }
-  const map = new Map<string, string>()
-  for (const [cinema, m] of counts) {
-    let best = ''
-    let bestN = 0
-    for (const [region, n] of m) {
-      if (n > bestN) { best = region; bestN = n }
-    }
-    map.set(cinema, best)
-  }
-  return map
+  return regions
 }
 
 /** 使用频率相同时沿用首次出现的顺序。 */

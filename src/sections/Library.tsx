@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowUpDown, CalendarDays, ImageDown, ListFilter, Pencil, Search, Trash2, X } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -8,7 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { filterRecords, initialFilters, posterRows, resolveVisits, searchCinemas, shortDate, type Filters, type History, type OpenDetail } from '@/lib/library'
 import { ChainMark } from '@/components/BrandMarks'
 import { getPosterCache, subscribePosters } from '@/lib/tmdb'
-import { formatCategory, isUnknownCinema, listRegions, rankedValues, viewingYear, type MovieRecord } from '@/types/movie'
+import { cinemaLabels, cinemaSites } from '@/lib/viewingMap'
+import { formatCategory, listRegions, rankedValues, viewingYear, type MovieRecord } from '@/types/movie'
 import { sortRecords, type SortKey } from '@/lib/records'
 import PosterWall from './PosterWall'
 import RecordsTable from './RecordsTable'
@@ -40,8 +41,8 @@ const sortOptions = [
   ['price-asc', '票价从低到高'], ['title-asc', '片名 A–Z'], ['title-desc', '片名 Z–A'],
 ]
 
-function Choice({ label, value, values, onChange, prefix, suffix = '' }: {
-  label: string; value: string; values: string[]; onChange: (value: string) => void; prefix?: React.ReactNode; suffix?: string
+function Choice({ label, value, values, onChange, labels, prefix, suffix = '' }: {
+  label: string; value: string; values: string[]; labels?: Map<string, string>; onChange: (value: string) => void; prefix?: React.ReactNode; suffix?: string
 }) {
   return <Select value={value || '__all__'} onValueChange={v => onChange(v === '__all__' ? '' : v)}>
     <SelectTrigger aria-label={label} className="w-full min-w-0 gap-1.5 bg-card px-2.5 [&>span]:truncate">
@@ -49,7 +50,7 @@ function Choice({ label, value, values, onChange, prefix, suffix = '' }: {
     </SelectTrigger>
     <SelectContent className="max-h-72 max-w-[90vw]">
       <SelectItem value="__all__">全部{label}</SelectItem>
-      {values.map(v => <SelectItem key={v} value={v}>{v}{suffix}</SelectItem>)}
+      {values.map(v => <SelectItem key={v} value={v}>{labels?.get(v) ?? v}{suffix}</SelectItem>)}
     </SelectContent>
   </Select>
 }
@@ -64,9 +65,12 @@ export default function Library({ tab, focus, records, films, filters: f, photoI
   const regions = useMemo(() => listRegions(records), [records])
   const years = useMemo(() => [...new Set(records.map(viewingYear))].sort((a, b) => b - a).map(String), [records])
   const categories = useMemo(() => rankedValues(sortRecords(records, 'date', true).map(formatCategory)), [records])
-  const cinemas = useMemo(() => rankedValues(records.filter(r => !f.region || r.region === f.region)
-    .map(r => r.cinema).filter(c => !isUnknownCinema(c))), [records, f.region])
-  const count = [f.region, f.cinema, f.month, f.category, f.photos].filter(Boolean).length
+  const sites = useMemo(() => cinemaSites(records), [records])
+  const cinemas = useMemo(() => cinemaLabels(sites.filter(s => !f.region || s.city === f.region)), [sites, f.region])
+  useEffect(() => {
+    if (f.cinemaKey && !cinemas.has(f.cinemaKey)) onChange({ ...f, cinemaKey: '' })
+  }, [cinemas, f, onChange])
+  const count = [f.region, f.cinemaKey, f.month, f.category, f.photos].filter(Boolean).length
   const active = !!(count || f.year || f.q.trim())
   const [expanded, setExpanded] = useState(!!count)
   const [menu, setMenu] = useState<{ id: string; ids: string[] }>()
@@ -110,16 +114,19 @@ export default function Library({ tab, focus, records, films, filters: f, photoI
       {expanded && <div className="grid grid-cols-2 items-center gap-2 rounded-xl border bg-muted/30 p-3 md:grid-cols-[1fr_1fr_1.2fr_2fr_auto]">
         <Choice label="月份" value={f.month} values={Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'))}
           suffix=" 月" onChange={month => change({ month })} />
-        <Choice label="地区" value={f.region} values={regions} onChange={region => change({ region, cinema: '' })} />
+        <Choice label="地区" value={f.region} values={regions} onChange={region => {
+          const selected = sites.find(site => site.key === f.cinemaKey)
+          change({ region, cinemaKey: selected?.city === region ? selected.key : '' })
+        }} />
         <Choice label="制式" value={f.category} values={categories} onChange={category => change({ category })} />
-        <Choice label="影院" value={f.cinema} values={cinemas} onChange={cinema => change({ cinema })} />
+        <Choice label="影院" value={f.cinemaKey} values={[...cinemas.keys()]} labels={cinemas} onChange={cinemaKey => change({ cinemaKey })} />
         <label className="col-span-2 flex cursor-pointer items-center gap-2 py-1 text-sm md:col-span-1 md:px-2">
           <Checkbox checked={f.photos} onCheckedChange={v => change({ photos: !!v })} />仅有原图
         </label>
       </div>}
       {active && <div className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
         <span>找到 {filtered.length} 场 · {new Set(filtered.map(r => r.title)).size} 部影片</span>
-        {!expanded && <span className="max-w-full truncate">{[f.month && f.month + ' 月', f.region, f.category, f.cinema, f.photos && '有原图'].filter(Boolean).join(' · ')}</span>}
+        {!expanded && <span className="max-w-full truncate">{[f.month && f.month + ' 月', f.region, f.category, cinemas.get(f.cinemaKey), f.photos && '有原图'].filter(Boolean).join(' · ')}</span>}
         {f.q && (count > 0 || f.year) && <button className="py-1 text-amber-700 hover:underline dark:text-amber-400"
           onClick={() => change({ ...initialFilters, q: f.q, sort: f.sort, desc: f.desc })}>仅保留关键词</button>}
         <button className="inline-flex items-center gap-1 py-1 text-amber-700 dark:text-amber-400" onClick={clear}>
