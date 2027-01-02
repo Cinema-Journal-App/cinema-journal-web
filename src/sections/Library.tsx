@@ -16,7 +16,9 @@ import RecordsTable from './RecordsTable'
 import Screening from './Screening'
 import JournalGrid, { type GridPosition } from './JournalGrid'
 import Featured from './Featured'
+import { HomePickupBanner } from './PickupDialog'
 import { useToday } from '@/hooks/useToday'
+import type { PickupReady } from '@/lib/pickupCodes'
 
 interface Props {
   tab: string
@@ -24,6 +26,8 @@ interface Props {
   records: MovieRecord[]
   films: Map<string, History>
   photoIds: Set<string>
+  pickups?: PickupReady[]
+  onOpenPickup?: (item: PickupReady) => void
   filters: Filters
   onChange: (filters: Filters) => void
   onOpen: OpenDetail
@@ -55,7 +59,7 @@ function Choice({ label, value, values, onChange, labels, prefix, suffix = '' }:
   </Select>
 }
 
-export default function Library({ tab, focus, records, films, filters: f, photoIds, onOpen, onCinema, onChange, onNeedSettings, ...actions }: Props) {
+export default function Library({ tab, focus, records, films, filters: f, photoIds, pickups, onOpenPickup, onOpen, onCinema, onChange, onNeedSettings, ...actions }: Props) {
   const posters = useSyncExternalStore(subscribePosters, getPosterCache)
   const filtered = useMemo(() => filterRecords(records, f, posters, photoIds), [records, f, posters, photoIds])
   const [byFilm, setByFilm] = useState(() => localStorage.getItem('movie-db-wall-by-film') === 'true')
@@ -144,6 +148,9 @@ export default function Library({ tab, focus, records, films, filters: f, photoI
         </span>
       </button>)}
     </section>}
+    {!active && tab !== 'records' && pickups && pickups.length > 0 && onOpenPickup && (
+      <HomePickupBanner pickups={pickups} today={today} onOpenPickup={onOpenPickup} />
+    )}
     {!active && tab !== 'records' && records.length > 1 && <Featured key={today} today={today} records={records} onOpen={onOpen} />}
     {filtered.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">
       <p>没有匹配的记录</p><Button className="mt-3" onClick={clear} variant="outline">查看全部记录</Button>

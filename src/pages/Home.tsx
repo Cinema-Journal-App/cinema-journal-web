@@ -19,6 +19,7 @@ import { discardStalePosters, getTmdbKey, setKeyInvalidHandler } from '@/lib/tmd
 import { OMDB_KEY_STORAGE } from '@/lib/ratings'
 import SyncButton from '@/sections/SyncButton'
 import MovieDetail from '@/sections/MovieDetail'
+import PickupDialog from '@/sections/PickupDialog'
 
 // 各区块按需加载：图表（recharts）、日历、识别等重依赖不进首屏主包
 const CatalogDialog = lazy(() => import('@/sections/CatalogDialog'))
@@ -44,8 +45,10 @@ import { overallStats } from '@/lib/stats'
 import type { Catalog } from '@/lib/organize'
 import type { Site } from '@/lib/viewingMap'
 import { useTicketPhotos } from '@/hooks/useTicketPhotos'
+import { useToday } from '@/hooks/useToday'
+import { useUpcomingPickups } from '@/hooks/usePickupCodes'
 import { takeSharedTickets } from '@/lib/sharedTickets'
-import { newId, SchemaTooNewError } from '@/lib/records'
+import { newId, SchemaTooNewError, sortRecords } from '@/lib/records'
 import { version } from '../../package.json'
 
 /** 只在两端都能看见同一张海报时做进出转场。详情内翻页仍直接切换场次。 */
@@ -94,6 +97,9 @@ export default function Home() {
   const [incoming, setIncoming] = useState<File[]>([])
   const [held, setHeld] = useState<MovieRecord[]>([])
   const { photoIds, savePhoto } = useTicketPhotos(records, held, isCustomized)
+  const today = useToday()
+  const pickups = useUpcomingPickups(records, photoIds, today)
+  const [pickupId, setPickupId] = useState<string | null>(null)
   const archived = useMemo(() => records.filter(r => photoIds.has(r.id)).length, [records, photoIds])
   const removedPhotos = useMemo(() => {
     if (!backup || !archived) return 0
@@ -443,6 +449,7 @@ export default function Home() {
             </TabsContent>
             {tab !== 'overview' && <TabsContent value={tab} className="min-w-0">
               <Library tab={tab} records={records} photoIds={photoIds} films={films} filters={filters} onChange={setFilters}
+                pickups={pickups} onOpenPickup={item => setPickupId(item.record.id)}
                 focus={detail?.source === 'grid' ? current : undefined}
                 onCinema={key => { setCatalog('cinemas'); setInitialSite(key) }}
                 onOpen={showDetail} onEdit={edit} onShare={setShare} onDelete={setDeleting} onNeedSettings={() => openSettings()}
@@ -474,6 +481,17 @@ export default function Home() {
         photoIds={photoIds} onOpen={(r, list) => showDetail(r, list, detail?.source)}
         onClose={() => transitionPoster(detail?.source, current.id, () => setDetail(null))} onEdit={edit} onShare={setShare}
         onDelete={setDeleting} onNeedSettings={() => openSettings()} />}
+      {pickupId && pickups.length > 0 && <PickupDialog
+        pickups={pickups}
+        initialId={pickupId}
+        today={today}
+        photoIds={photoIds}
+        onDetail={id => {
+          const target = records.find(r => r.id === id)
+          if (target) showDetail(target, sortRecords(records, 'date', true))
+        }}
+        onClose={() => setPickupId(null)}
+      />}
       {share && <ShareDialog target={share} records={records} onClose={() => setShare(null)} />}
       {formOpen && <MovieFormDialog
         onOpenChange={v => { setFormOpen(v); if (!v) { setIncoming([]); setEditing(null) } }}

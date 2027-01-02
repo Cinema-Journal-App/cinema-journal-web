@@ -3,6 +3,10 @@ import wasm from 'zxing-wasm/reader/zxing_reader.wasm?url'
 
 prepareZXingModule({ overrides: { locateFile: () => wasm } })
 
+export function readImageBarcodes(imageData: ImageData) {
+  return readBarcodes(imageData)
+}
+
 export async function maskTicketCodes(ctx: CanvasRenderingContext2D, cloud: boolean) {
   const { width, height } = ctx.canvas
   const codes = await readBarcodes(ctx.getImageData(0, 0, width, height))

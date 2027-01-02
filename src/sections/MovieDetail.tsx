@@ -9,10 +9,12 @@ import { formatPrice, isUnknownCinema, type MovieRecord } from '@/types/movie'
 import { ticketNumber } from '@/lib/canvasKit'
 import { sequence, shortDate, fullDate, upcomingLabel, type History, type OpenDetail } from '@/lib/library'
 import { useToday } from '@/hooks/useToday'
+import { useRecordPickupCodes } from '@/hooks/usePickupCodes'
 import { ensurePosters, findPoster, getPosterCache, getTmdbKey, posterUrl, subscribePosters } from '@/lib/tmdb'
 import { filmInfo, type FilmInfo as Details } from '@/lib/ratings'
 import Screening from './Screening'
 import RematchDialog from './RematchDialog'
+import { DetailPickupCard } from './PickupDialog'
 
 interface Props {
   record: MovieRecord
@@ -30,7 +32,9 @@ interface Props {
 
 export default function MovieDetail({ record: r, results, records, history, photoIds, onOpen, onClose, onEdit, onDelete, onShare, onNeedSettings }: Props) {
   const { ordinal, year, yearOrdinal } = sequence(records, r)
-  const countdown = upcomingLabel(r.date, useToday())
+  const today = useToday()
+  const countdown = upcomingLabel(r.date, today)
+  const pickupCodes = useRecordPickupCodes(r, photoIds, today)
   const index = results.findIndex(item => item.id === r.id)
   const posters = useSyncExternalStore(subscribePosters, getPosterCache)
   const match = findPoster(posters, r.title, r.year)
@@ -129,6 +133,7 @@ export default function MovieDetail({ record: r, results, records, history, phot
             <DialogTitle className="break-words text-2xl font-bold leading-snug sm:text-3xl">{r.title}</DialogTitle>
             {caption && <p className="mt-1 text-sm text-muted-foreground">{caption}</p>}
           </div>
+          <DetailPickupCard record={r} codes={pickupCodes} today={today} photoIds={photoIds} />
           <div className="rounded-xl border bg-muted/25">
             <div className="flex items-center gap-2.5 border-b border-dashed px-4 py-3.5">
               <ChainMark name={r.cinema} date={r.date} size={30} />

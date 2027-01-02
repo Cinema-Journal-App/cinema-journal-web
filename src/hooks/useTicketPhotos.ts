@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { mediaRequest } from '@/lib/mediaStore'
+import { invalidatePickupCache, prunePickupCache } from '@/lib/pickupCodes'
 import { toast } from 'sonner'
 import type { MovieRecord } from '@/types/movie'
 
@@ -20,6 +21,7 @@ export function useTicketPhotos(records: MovieRecord[], held: MovieRecord[], per
   const savePhoto = useCallback(async (id: string, photo: Blob | null) => {
     if (photo) await mediaRequest('photos', 'readwrite', store => store.put(photo, id))
     else await mediaRequest('photos', 'readwrite', store => store.delete(id))
+    invalidatePickupCache(id)
     setIds(prev => {
       const ids = new Set(prev)
       if (photo) ids.add(id)
@@ -38,7 +40,11 @@ export function useTicketPhotos(records: MovieRecord[], held: MovieRecord[], per
     mediaRequest('photos', 'readwrite', store => {
       for (const id of removed) store.delete(id)
       return store.getAllKeys()
-    }).then(keys => setIds(new Set(keys.map(String))))
+    }).then(keys => {
+      const next = keys.map(String)
+      prunePickupCache(next)
+      setIds(new Set(next))
+    })
       .catch(() => toast.error('未能清理已删除场次的原图'))
   }, [photoIds, records, held, personal])
 
